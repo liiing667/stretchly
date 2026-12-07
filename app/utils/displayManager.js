@@ -22,6 +22,10 @@ class DisplayManager {
         targetScreen = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
       } else {
         displayID = parseInt(screenSetting)
+        if (Number.isNaN(displayID)) {
+          log.warn(`Stretchly: unparseable screen setting "${screenSetting}", falling back to cursor display`)
+          targetScreen = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
+        }
       }
     }
 
@@ -39,6 +43,10 @@ class DisplayManager {
     } else {
       const screens = screen.getAllDisplays()
       targetScreen = screens[displayID]
+      if (!targetScreen) {
+        log.warn(`Stretchly: display ${displayID} is unavailable, falling back to cursor display`)
+        targetScreen = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
+      }
     }
 
     return targetScreen

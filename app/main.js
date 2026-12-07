@@ -91,6 +91,10 @@ let pausedForSuspendOrLock = false
 let nextIdea = null
 let lastBreak = null
 let danger = 0
+let breakSession = null
+let breakSessionCounter = 0
+let recreatingBreakWindows = false
+let displayChangeTimeout = null
 let updateChecker
 let currentTrayIconPath = null
 let currentTrayMenuTemplate = null
@@ -115,6 +119,12 @@ if (process.platform === 'win32' && !insideWindowsStore() && app.isPackaged) {
 const global = {
   isNewVersion: false
 }
+
+// settings that decide where and how break windows are shown
+const breakWindowSettingKeys = [
+  'allScreens', 'screen', 'breakContentScreen', 'fullscreen',
+  'breakWindowWidth', 'breakWindowHeight', 'showBreaksAsRegularWindows'
+]
 
 ipcMain.on('set-global-value', (event, name, value) => {
   global[name] = value
@@ -212,17 +222,11 @@ if (!gotTheLock) {
       case 'skip':
       case 'finish': {
         log.info(`Stretchly: requesting to ${cmd.command} the current break (requested by second instance)`)
-        const reference = breakPlanner?.scheduler?.reference
-        let windows
-        if (reference === 'finishMiniBreak') {
-          windows = miniBreakWins
-        } else if (reference === 'finishLongBreak') {
-          windows = longBreakWins
-        }
+        const windows = currentBreakWindows()
         const win = windows?.find(win =>
           !win.isDestroyed() &&
           (win.isVisible() || win.isMinimized()) &&
-          !win.webContents.getURL().includes('?blank=1'))
+          win.stretchlyBreakRole !== 'blank')
         if (win) {
           win.webContents.send(`request-${cmd.command}-break`)
         } else {
@@ -256,9 +260,11 @@ app.on('window-all-closed', () => {
   // do nothing, so app wont get closed
 })
 app.on('before-quit', (event) => {
-  if ((breakPlanner?.scheduler?.reference === 'finishMiniBreak' && settings?.get('miniBreakStrictMode')) ||
-      (breakPlanner?.scheduler?.reference === 'finishLongBreak' && settings?.get('longBreakStrictMode'))
-  ) {
+  const strictBreakActive = breakSession
+    ? breakSession.strictMode
+    : ((breakPlanner?.scheduler?.reference === 'finishMiniBreak' && settings?.get('miniBreakStrictMode')) ||
+      (breakPlanner?.scheduler?.reference === 'finishLongBreak' && settings?.get('longBreakStrictMode')))
+  if (strictBreakActive) {
     log.info('Stretchly: preventing app closure (in break with strict mode)')
     event.preventDefault()
   } else {
@@ -466,6 +472,20 @@ async function initialize (isAppStart = true) {
         log.info(`Stretchly: setting '${key}' to '${JSON.stringify(newValue)}' (was '${JSON.stringify(oldValue)}')`)
       })
     })
+    for (const key of breakWindowSettingKeys) {
+      settings.onDidChange(key, () => {
+        if (breakSession) {
+          log.info(`Stretchly: display setting '${key}' changed during break`)
+          scheduleBreakWindowsRecreation()
+        }
+      })
+    }
+    settings.onDidChange('breakHealthMode', (newValue) => {
+      if (!newValue) {
+        danger = 0
+      }
+      updateBreakHealthState()
+    })
   }
   backgroundImages = new BackgroundImages(settings.get('breakBackgroundImage'), settings.get('breakImageFolder'))
 
@@ -476,6 +496,10 @@ async function initialize (isAppStart = true) {
     breakPlanner.on('startLongBreakNotification', () => { startLongBreakNotification() })
     breakPlanner.on('startMiniBreak', () => { startMiniBreak() })
     breakPlanner.on('finishMiniBreak', (shouldPlaySound, shouldPlanNext) => {
+      if (!isActiveBreakOfType('mini')) {
+        log.info('Stretchly: ignoring expired Mini break event for an inactive session')
+        return
+      }
       if (settings.get('miniBreakManualFinish')) {
         enterMiniBreakManualContinuation(shouldPlaySound)
         return
@@ -485,6 +509,10 @@ async function initialize (isAppStart = true) {
     })
     breakPlanner.on('startLongBreak', () => { startLongBreak() })
     breakPlanner.on('finishLongBreak', (shouldPlaySound, shouldPlanNext) => {
+      if (!isActiveBreakOfType('long')) {
+        log.info('Stretchly: ignoring expired Long break event for an inactive session')
+        return
+      }
       if (settings.get('longBreakManualFinish')) {
         enterLongBreakManualContinuation(shouldPlaySound)
         return
@@ -567,6 +595,7 @@ async function initialize (isAppStart = true) {
   nativeTheme.themeSource = settings.get('themeSource')
 
   startPowerMonitoring()
+  startDisplayMonitoring()
   if (preferencesWin) {
     preferencesWin.webContents.send('renderSettings', settings.store)
   }
@@ -587,6 +616,10 @@ async function initialize (isAppStart = true) {
   })
 
   updateTray()
+  if (breakSession) {
+    registerEndBreakShortcut()
+    scheduleBreakWindowsRecreation()
+  }
 }
 
 function startI18next () {
@@ -657,18 +690,38 @@ function startPowerMonitoring () {
   powerMonitor.on('unlock-screen', onResumeOrUnlock)
 }
 
+function startDisplayMonitoring () {
+  screen.removeListener('display-added', onDisplayTopologyChange)
+  screen.removeListener('display-removed', onDisplayTopologyChange)
+  screen.removeListener('display-metrics-changed', onDisplayTopologyChange)
+  screen.on('display-added', onDisplayTopologyChange)
+  screen.on('display-removed', onDisplayTopologyChange)
+  screen.on('display-metrics-changed', onDisplayTopologyChange)
+}
+
+function onDisplayTopologyChange () {
+  if (!breakSession) {
+    return
+  }
+  log.info('Stretchly: displays changed during break')
+  scheduleBreakWindowsRecreation()
+}
+
+function scheduleBreakWindowsRecreation () {
+  clearTimeout(displayChangeTimeout)
+  displayChangeTimeout = setTimeout(() => {
+    displayChangeTimeout = null
+    recreateBreakWindows()
+  }, 300)
+}
+
 function closeWindows (windowArray) {
-  for (const window of windowArray) {
+  for (const window of windowArray || []) {
     if (!window || window.isDestroyed()) {
       continue
     }
 
     window.hide()
-    if (windowArray[0] === window) {
-      ipcMain.removeHandler('send-long-break-data')
-      ipcMain.removeHandler('send-mini-break-data')
-    }
-
     // Use destroy() for immediate, guaranteed cleanup on all platforms
     window.destroy()
   }
@@ -877,26 +930,30 @@ function getBlurredBackgroundWindowOptions () {
 
 function startMiniBreak () {
   // don't start another break if break running
-  if (miniBreakWins) {
+  if (miniBreakWins || longBreakWins || breakSession) {
     log.warn('Stretchly: Mini break already running, not starting Mini break')
     return
   }
 
-  const breakDuration = settings.get('miniBreakDuration')
-  const strictMode = settings.get('miniBreakStrictMode')
   const postponesLimit = settings.get('miniBreakPostponesLimit')
-  const postponableDurationPercent = settings.get('miniBreakPostponableDurationPercent')
-  const postponable = settings.get('miniBreakPostpone') &&
-    breakPlanner.postponesNumber < postponesLimit && postponesLimit > 0
-  const showBreaksAsRegularWindows = settings.get('showBreaksAsRegularWindows')
-
-  const modalPath = 'file://' + join(__dirname, '/miniBreak.html')
-  miniBreakWins = []
-
   const idea = nextIdea || (settings.get('ideas') ? miniBreakIdeas.randomElement : [''])
   nextIdea = null
   lastBreak = { type: 'mini', idea }
-  const backgroundImage = backgroundImages.nextImage()
+
+  breakSession = {
+    id: `mini-${++breakSessionCounter}`,
+    type: 'mini',
+    startTime: Date.now(),
+    duration: settings.get('miniBreakDuration'),
+    strictMode: settings.get('miniBreakStrictMode'),
+    postponable: settings.get('miniBreakPostpone') &&
+      breakPlanner.postponesNumber < postponesLimit && postponesLimit > 0,
+    postponableDurationPercent: settings.get('miniBreakPostponableDurationPercent'),
+    idea,
+    backgroundColor: calculateBackgroundColor(settings.get('miniBreakColor')),
+    backgroundImage: backgroundImages.nextImage(),
+    started: false
+  }
 
   if (!settings.get('silentNotifications')) {
     const sound = settings.get('miniBreakStartSound')
@@ -905,140 +962,18 @@ function startMiniBreak () {
     }
   }
 
-  ipcMain.handle('send-mini-break-data', (event) => {
-    const startTime = Date.now()
-    const shortcut = settings.get('endBreakShortcut')
-    if (shortcut) {
-      globalShortcut.register(shortcut, () => {
-        log.info('Stretchly: end break shortcut pressed during Mini break')
-        const passedPercent = (Date.now() - startTime) / breakDuration * 100
-        if (passedPercent >= 100) {
-          decreaseDanger(1)
-          finishMiniBreak(false)
-          return
-        }
-        if (canPostpone(postponable, passedPercent, postponableDurationPercent)) {
-          postponeMiniBreak()
-        } else if (canSkip(strictMode, postponable, passedPercent, postponableDurationPercent)) {
-          increaseDanger(1)
-          finishMiniBreak(false)
-        }
-      })
-    }
-    return [idea, startTime, breakDuration, strictMode,
-      postponable, postponableDurationPercent,
-      calculateBackgroundColor(settings.get('miniBreakColor')), danger, settings.get('breakHealthMode'), backgroundImage]
-  })
-
-  const contentDisplayId = displayManager.getContentDisplayId()
-  const useContentScreen = settings.get('allScreens') && !showBreaksAsRegularWindows && contentDisplayId !== -1
-  const emitOnId = useContentScreen ? contentDisplayId : 0
-
-  for (let localDisplayId = 0; localDisplayId < displayManager.getDisplayCount(); localDisplayId++) {
-    const isBlank = useContentScreen && localDisplayId !== contentDisplayId
-    const windowOptions = {
-      width: Math.floor(displayManager.getDisplayWidth(localDisplayId) * settings.get('breakWindowWidth')),
-      height: Math.floor(displayManager.getDisplayHeight(localDisplayId) * settings.get('breakWindowHeight')),
-      autoHideMenuBar: true,
-      icon: windowIconPath(),
-      resizable: false,
-      frame: showBreaksAsRegularWindows,
-      show: false,
-      backgroundThrottling: false,
-      transparent: !showBreaksAsRegularWindows,
-      ...getBlurredBackgroundWindowOptions(),
-      backgroundColor: calculateBackgroundColor(settings.get('miniBreakColor')),
-      skipTaskbar: !showBreaksAsRegularWindows,
-      focusable: showBreaksAsRegularWindows,
-      alwaysOnTop: !showBreaksAsRegularWindows,
-      hasShadow: false,
-      title: 'Stretchly',
-      titleBarStyle: process.platform === 'darwin' ? (showBreaksAsRegularWindows ? 'default' : 'hidden') : undefined,
-      titleBarOverlay: process.platform === 'darwin' ? !showBreaksAsRegularWindows : undefined,
-      webPreferences: {
-        preload: join(__dirname, './miniBreak-preload.mjs'),
-        sandbox: false
-      }
-    }
-
-    if (settings.get('fullscreen') && process.platform !== 'darwin') {
-      windowOptions.width = displayManager.getDisplayWidth(localDisplayId)
-      windowOptions.height = displayManager.getDisplayHeight(localDisplayId)
-      windowOptions.x = displayManager.getDisplayX(localDisplayId, 0, true)
-      windowOptions.y = displayManager.getDisplayY(localDisplayId, 0, true)
-    } else if (!(settings.get('fullscreen') && process.platform === 'win32')) {
-      windowOptions.x = displayManager.getDisplayX(localDisplayId, windowOptions.width, false)
-      windowOptions.y = displayManager.getDisplayY(localDisplayId, windowOptions.height, false)
-    }
-
-    let miniBreakWinLocal = new BrowserWindow(windowOptions)
-    // seems to help with multiple-displays problems
-    miniBreakWinLocal.setSize(windowOptions.width, windowOptions.height)
-
-    miniBreakWinLocal.once('ready-to-show', () => {
-      log.info('Stretchly: ready-to-show fired')
-    })
-
-    const onMiniBreakLoaded = (event) => {
-      if (event.sender !== miniBreakWinLocal.webContents) return
-      ipcMain.off('mini-break-loaded', onMiniBreakLoaded)
-      log.info('Stretchly: Mini break window loaded')
-      if (showBreaksAsRegularWindows) {
-        miniBreakWinLocal.show()
-      } else {
-        miniBreakWinLocal.showInactive()
-      }
-
-      log.info(`Stretchly: showing window ${localDisplayId + 1} of ${displayManager.getDisplayCount()}`)
-      if (process.platform === 'darwin') {
-        if (showBreaksAsRegularWindows) {
-          miniBreakWinLocal.setFullScreen(settings.get('fullscreen'))
-        } else {
-          miniBreakWinLocal.setMinimizable(false)
-          miniBreakWinLocal.setClosable(false)
-          miniBreakWinLocal.setKiosk(settings.get('fullscreen'))
-        }
-      }
-      if (localDisplayId === emitOnId) {
-        breakPlanner.emit('miniBreakStarted', true)
-        log.info('Stretchly: starting Mini break')
-      }
-      if (!settings.get('fullscreen') && process.platform !== 'darwin') {
-        setTimeout(() => {
-          miniBreakWinLocal.center()
-        }, 0)
-      }
-      updateTray()
-    }
-    ipcMain.on('mini-break-loaded', onMiniBreakLoaded)
-
-    miniBreakWinLocal.loadURL(isBlank ? modalPath + '?blank=1' : modalPath)
-    // kiosk fullscreen owns its own Space; CanJoinAllSpaces would eject it (menu bar returns)
-    if (!(process.platform === 'darwin' && !showBreaksAsRegularWindows && settings.get('fullscreen'))) {
-      miniBreakWinLocal.setVisibleOnAllWorkspaces(true)
-    }
-    miniBreakWinLocal.setAlwaysOnTop(!showBreaksAsRegularWindows, 'pop-up-menu')
-    if (miniBreakWinLocal) {
-      miniBreakWinLocal.on('close', (e) => {
-        if (breakPlanner.scheduler.timeLeft > 0 && settings.get('miniBreakStrictMode')) {
-          log.info('Stretchly: preventing closing break window as in strict mode')
-          e.preventDefault()
-        }
-      })
-      miniBreakWinLocal.once('closed', () => {
-        ipcMain.off('mini-break-loaded', onMiniBreakLoaded)
-        miniBreakWinLocal = null
-      })
-    }
-    miniBreakWins.push(miniBreakWinLocal)
-
-    if (!settings.get('allScreens')) {
-      if (displayManager.getDisplayCount() > 1) {
-        log.info('Stretchly: not showing on more Monitors as it is disabled.')
-      }
-      break
-    }
+  registerEndBreakShortcut()
+  try {
+    miniBreakWins = createBreakWindows()
+  } catch (error) {
+    log.error('Stretchly: error creating Mini break windows', error)
+    breakComplete(false, null)
+    miniBreakWins = null
+    breakPlanner.nextBreak()
+    updateTray()
+    return
   }
+
   if (process.platform === 'darwin') {
     if (app.dock.isVisible) {
       app.dock.hide()
@@ -1047,27 +982,32 @@ function startMiniBreak () {
 }
 
 function startLongBreak () {
-  if (longBreakWins) {
+  // don't start another break if break running
+  if (miniBreakWins || longBreakWins || breakSession) {
     log.warn('Stretchly: Long break already running, not starting Long break')
     return
   }
 
-  const breakDuration = settings.get('longBreakDuration')
-  const strictMode = settings.get('longBreakStrictMode')
   const postponesLimit = settings.get('longBreakPostponesLimit')
-  const postponableDurationPercent = settings.get('longBreakPostponableDurationPercent')
-  const postponable = settings.get('longBreakPostpone') &&
-    breakPlanner.postponesNumber < postponesLimit && postponesLimit > 0
-  const showBreaksAsRegularWindows = settings.get('showBreaksAsRegularWindows')
-
-  const modalPath = 'file://' + join(__dirname, '/longBreak.html')
-  longBreakWins = []
-
   const defaultNextIdea = settings.get('ideas') ? longBreakIdeas.randomElement : ['', '']
   const idea = nextIdea ? (nextIdea.map((val, index) => val || defaultNextIdea[index])) : defaultNextIdea
   nextIdea = null
   lastBreak = { type: 'long', idea }
-  const backgroundImage = backgroundImages.nextImage()
+
+  breakSession = {
+    id: `long-${++breakSessionCounter}`,
+    type: 'long',
+    startTime: Date.now(),
+    duration: settings.get('longBreakDuration'),
+    strictMode: settings.get('longBreakStrictMode'),
+    postponable: settings.get('longBreakPostpone') &&
+      breakPlanner.postponesNumber < postponesLimit && postponesLimit > 0,
+    postponableDurationPercent: settings.get('longBreakPostponableDurationPercent'),
+    idea,
+    backgroundColor: calculateBackgroundColor(settings.get('longBreakColor')),
+    backgroundImage: backgroundImages.nextImage(),
+    started: false
+  }
 
   if (!settings.get('silentNotifications')) {
     const sound = settings.get('longBreakStartSound')
@@ -1076,141 +1016,18 @@ function startLongBreak () {
     }
   }
 
-  ipcMain.handle('send-long-break-data', (event) => {
-    const startTime = Date.now()
-    const shortcut = settings.get('endBreakShortcut')
-    if (shortcut) {
-      globalShortcut.register(shortcut, () => {
-        log.info('Stretchly: end break shortcut pressed during Long break')
-        const passedPercent = (Date.now() - startTime) / breakDuration * 100
-        if (passedPercent >= 100) {
-          decreaseDanger(2)
-          finishLongBreak(false)
-          return
-        }
-        if (canPostpone(postponable, passedPercent, postponableDurationPercent)) {
-          postponeLongBreak()
-        } else if (canSkip(strictMode, postponable, passedPercent, postponableDurationPercent)) {
-          increaseDanger(2)
-          finishLongBreak(false)
-        }
-      })
-    }
-    return [idea, startTime, breakDuration, strictMode,
-      postponable, postponableDurationPercent,
-      calculateBackgroundColor(settings.get('longBreakColor')), danger, settings.get('breakHealthMode'), backgroundImage]
-  })
-
-  const contentDisplayId = displayManager.getContentDisplayId()
-  const useContentScreen = settings.get('allScreens') && !showBreaksAsRegularWindows && contentDisplayId !== -1
-  const emitOnId = useContentScreen ? contentDisplayId : 0
-
-  for (let localDisplayId = 0; localDisplayId < displayManager.getDisplayCount(); localDisplayId++) {
-    const isBlank = useContentScreen && localDisplayId !== contentDisplayId
-    const windowOptions = {
-      width: Math.floor(displayManager.getDisplayWidth(localDisplayId) * settings.get('breakWindowWidth')),
-      height: Math.floor(displayManager.getDisplayHeight(localDisplayId) * settings.get('breakWindowHeight')),
-      autoHideMenuBar: true,
-      icon: windowIconPath(),
-      resizable: false,
-      frame: showBreaksAsRegularWindows,
-      show: false,
-      backgroundThrottling: false,
-      transparent: !showBreaksAsRegularWindows,
-      ...getBlurredBackgroundWindowOptions(),
-      backgroundColor: calculateBackgroundColor(settings.get('longBreakColor')),
-      skipTaskbar: !showBreaksAsRegularWindows,
-      focusable: showBreaksAsRegularWindows,
-      alwaysOnTop: !showBreaksAsRegularWindows,
-      hasShadow: false,
-      title: 'Stretchly',
-      titleBarStyle: process.platform === 'darwin' ? (showBreaksAsRegularWindows ? 'default' : 'hidden') : undefined,
-      titleBarOverlay: process.platform === 'darwin' ? !showBreaksAsRegularWindows : undefined,
-      webPreferences: {
-        preload: join(__dirname, './longBreak-preload.mjs'),
-        sandbox: false
-      }
-    }
-
-    if (settings.get('fullscreen') && process.platform !== 'darwin') {
-      windowOptions.width = displayManager.getDisplayWidth(localDisplayId)
-      windowOptions.height = displayManager.getDisplayHeight(localDisplayId)
-      windowOptions.x = displayManager.getDisplayX(localDisplayId, 0, true)
-      windowOptions.y = displayManager.getDisplayY(localDisplayId, 0, true)
-    } else if (!(settings.get('fullscreen') && process.platform === 'win32')) {
-      windowOptions.x = displayManager.getDisplayX(localDisplayId, windowOptions.width, false)
-      windowOptions.y = displayManager.getDisplayY(localDisplayId, windowOptions.height, false)
-    }
-
-    let longBreakWinLocal = new BrowserWindow(windowOptions)
-    // seems to help with multiple-displays problems
-    longBreakWinLocal.setSize(windowOptions.width, windowOptions.height)
-
-    longBreakWinLocal.once('ready-to-show', () => {
-      log.info('Stretchly: ready-to-show fired')
-    })
-
-    const onLongBreakLoaded = (event) => {
-      if (event.sender !== longBreakWinLocal.webContents) return
-      ipcMain.off('long-break-loaded', onLongBreakLoaded)
-      log.info('Stretchly: Long break window loaded')
-      if (showBreaksAsRegularWindows) {
-        longBreakWinLocal.show()
-      } else {
-        longBreakWinLocal.showInactive()
-      }
-
-      log.info(`Stretchly: showing window ${localDisplayId + 1} of ${displayManager.getDisplayCount()}`)
-      if (process.platform === 'darwin') {
-        if (showBreaksAsRegularWindows) {
-          longBreakWinLocal.setFullScreen(settings.get('fullscreen'))
-        } else {
-          longBreakWinLocal.setMinimizable(false)
-          longBreakWinLocal.setClosable(false)
-          longBreakWinLocal.setKiosk(settings.get('fullscreen'))
-        }
-      }
-      if (localDisplayId === emitOnId) {
-        breakPlanner.emit('longBreakStarted', true)
-        log.info('Stretchly: starting Long break')
-      }
-
-      if (!settings.get('fullscreen') && process.platform !== 'darwin') {
-        setTimeout(() => {
-          longBreakWinLocal.center()
-        }, 0)
-      }
-      updateTray()
-    }
-    ipcMain.on('long-break-loaded', onLongBreakLoaded)
-
-    longBreakWinLocal.loadURL(isBlank ? modalPath + '?blank=1' : modalPath)
-    // kiosk fullscreen owns its own Space; CanJoinAllSpaces would eject it (menu bar returns)
-    if (!(process.platform === 'darwin' && !showBreaksAsRegularWindows && settings.get('fullscreen'))) {
-      longBreakWinLocal.setVisibleOnAllWorkspaces(true)
-    }
-    longBreakWinLocal.setAlwaysOnTop(!showBreaksAsRegularWindows, 'pop-up-menu')
-    if (longBreakWinLocal) {
-      longBreakWinLocal.on('close', (e) => {
-        if (breakPlanner.scheduler.timeLeft > 0 && settings.get('longBreakStrictMode')) {
-          log.info('Stretchly: preventing closing break window as in strict mode')
-          e.preventDefault()
-        }
-      })
-      longBreakWinLocal.once('closed', () => {
-        ipcMain.off('long-break-loaded', onLongBreakLoaded)
-        longBreakWinLocal = null
-      })
-    }
-    longBreakWins.push(longBreakWinLocal)
-
-    if (!settings.get('allScreens')) {
-      if (displayManager.getDisplayCount() > 1) {
-        log.info('Stretchly: not showing on more Monitors as it is disabled.')
-      }
-      break
-    }
+  registerEndBreakShortcut()
+  try {
+    longBreakWins = createBreakWindows()
+  } catch (error) {
+    log.error('Stretchly: error creating Long break windows', error)
+    breakComplete(false, null)
+    longBreakWins = null
+    breakPlanner.nextBreak()
+    updateTray()
+    return
   }
+
   if (process.platform === 'darwin') {
     if (app.dock.isVisible) {
       app.dock.hide()
@@ -1218,10 +1035,286 @@ function startLongBreak () {
   }
 }
 
-function breakComplete (shouldPlaySound, windows, breakType) {
-  if (settings.get('endBreakShortcut') && globalShortcut.isRegistered(settings.get('endBreakShortcut'))) {
-    globalShortcut.unregister(settings.get('endBreakShortcut'))
+function breakSessionData (type) {
+  if (!breakSession || breakSession.type !== type) {
+    return null
   }
+  return [breakSession.idea, breakSession.startTime, breakSession.duration,
+    breakSession.strictMode, breakSession.postponable, breakSession.postponableDurationPercent,
+    breakSession.backgroundColor, danger, settings.get('breakHealthMode'),
+    breakSession.backgroundImage, breakSession.id]
+}
+
+function isCurrentBreakSession (type, sessionId) {
+  return breakSession && breakSession.type === type && breakSession.id === sessionId
+}
+
+function isActiveBreakOfType (type) {
+  return breakSession && breakSession.type === type
+}
+
+function currentBreakWindows () {
+  if (!breakSession) {
+    return null
+  }
+  return breakSession.type === 'mini' ? miniBreakWins : longBreakWins
+}
+
+function setCurrentBreakWindows (windows) {
+  if (!breakSession) {
+    return
+  }
+  if (breakSession.type === 'mini') {
+    miniBreakWins = windows
+  } else {
+    longBreakWins = windows
+  }
+}
+
+function registerEndBreakShortcut () {
+  const shortcut = settings.get('endBreakShortcut')
+  if (!shortcut || !breakSession) {
+    return
+  }
+  const session = breakSession
+  session.endBreakShortcut = shortcut
+  globalShortcut.register(shortcut, () => {
+    if (breakSession !== session) {
+      return
+    }
+    const isMini = session.type === 'mini'
+    const dangerAmount = isMini ? 1 : 2
+    log.info(`Stretchly: end break shortcut pressed during ${isMini ? 'Mini' : 'Long'} break`)
+    const passedPercent = (Date.now() - session.startTime) / session.duration * 100
+    if (passedPercent >= 100) {
+      decreaseDanger(dangerAmount)
+      finishBreakByType()
+      return
+    }
+    if (canPostpone(session.postponable, passedPercent, session.postponableDurationPercent)) {
+      if (isMini) {
+        postponeMiniBreak()
+      } else {
+        postponeLongBreak()
+      }
+    } else if (canSkip(session.strictMode, session.postponable, passedPercent, session.postponableDurationPercent)) {
+      increaseDanger(dangerAmount)
+      finishBreakByType()
+    }
+  })
+}
+
+function finishBreakByType () {
+  if (breakSession && breakSession.type === 'long') {
+    finishLongBreak(false)
+  } else {
+    finishMiniBreak(false)
+  }
+}
+
+function createBreakWindows () {
+  const session = breakSession
+  const isMini = session.type === 'mini'
+  const breakName = isMini ? 'Mini' : 'Long'
+  const loadedChannel = isMini ? 'mini-break-loaded' : 'long-break-loaded'
+  const showBreaksAsRegularWindows = settings.get('showBreaksAsRegularWindows')
+  const modalPath = 'file://' + join(__dirname, isMini ? '/miniBreak.html' : '/longBreak.html')
+
+  const contentDisplayId = displayManager.getContentDisplayId()
+  const useContentScreen = settings.get('allScreens') && !showBreaksAsRegularWindows && contentDisplayId !== -1
+  const emitOnId = useContentScreen ? contentDisplayId : 0
+  const displayCount = displayManager.getDisplayCount()
+  const wins = []
+
+  try {
+    for (let localDisplayId = 0; localDisplayId < displayCount; localDisplayId++) {
+      const isBlank = useContentScreen && localDisplayId !== contentDisplayId
+      const windowOptions = {
+        width: Math.floor(displayManager.getDisplayWidth(localDisplayId) * settings.get('breakWindowWidth')),
+        height: Math.floor(displayManager.getDisplayHeight(localDisplayId) * settings.get('breakWindowHeight')),
+        autoHideMenuBar: true,
+        icon: windowIconPath(),
+        resizable: false,
+        frame: showBreaksAsRegularWindows,
+        show: false,
+        backgroundThrottling: false,
+        transparent: !showBreaksAsRegularWindows,
+        ...getBlurredBackgroundWindowOptions(),
+        backgroundColor: session.backgroundColor,
+        skipTaskbar: !showBreaksAsRegularWindows,
+        focusable: showBreaksAsRegularWindows,
+        alwaysOnTop: !showBreaksAsRegularWindows,
+        hasShadow: false,
+        title: 'Stretchly',
+        titleBarStyle: process.platform === 'darwin' ? (showBreaksAsRegularWindows ? 'default' : 'hidden') : undefined,
+        titleBarOverlay: process.platform === 'darwin' ? !showBreaksAsRegularWindows : undefined,
+        webPreferences: {
+          preload: join(__dirname, isMini ? './miniBreak-preload.mjs' : './longBreak-preload.mjs'),
+          sandbox: false
+        }
+      }
+
+      if (settings.get('fullscreen') && process.platform !== 'darwin') {
+        windowOptions.width = displayManager.getDisplayWidth(localDisplayId)
+        windowOptions.height = displayManager.getDisplayHeight(localDisplayId)
+        windowOptions.x = displayManager.getDisplayX(localDisplayId, 0, true)
+        windowOptions.y = displayManager.getDisplayY(localDisplayId, 0, true)
+      } else if (!(settings.get('fullscreen') && process.platform === 'win32')) {
+        windowOptions.x = displayManager.getDisplayX(localDisplayId, windowOptions.width, false)
+        windowOptions.y = displayManager.getDisplayY(localDisplayId, windowOptions.height, false)
+      }
+
+      const breakWin = new BrowserWindow(windowOptions)
+      // seems to help with multiple-displays problems
+      breakWin.setSize(windowOptions.width, windowOptions.height)
+      // distinguish content windows from blank (mask) windows
+      breakWin.stretchlyBreakRole = isBlank ? 'blank' : 'content'
+
+      breakWin.once('ready-to-show', () => {
+        log.info('Stretchly: ready-to-show fired')
+      })
+
+      const onBreakLoaded = (event) => {
+        if (event.sender !== breakWin.webContents) return
+        ipcMain.off(loadedChannel, onBreakLoaded)
+        if (breakSession !== session || breakWin.isDestroyed()) {
+          log.info('Stretchly: ignoring load of a stale break window')
+          if (!breakWin.isDestroyed()) {
+            breakWin.destroy()
+          }
+          return
+        }
+        log.info(`Stretchly: ${breakName} break window loaded`)
+        if (showBreaksAsRegularWindows) {
+          breakWin.show()
+        } else {
+          breakWin.showInactive()
+        }
+
+        log.info(`Stretchly: showing window ${localDisplayId + 1} of ${displayCount}`)
+        if (process.platform === 'darwin') {
+          if (showBreaksAsRegularWindows) {
+            breakWin.setFullScreen(settings.get('fullscreen'))
+          } else {
+            breakWin.setMinimizable(false)
+            breakWin.setClosable(false)
+            breakWin.setKiosk(settings.get('fullscreen'))
+          }
+        }
+        if (localDisplayId === emitOnId && breakSession === session && !session.started) {
+          session.started = true
+          breakPlanner.emit(isMini ? 'miniBreakStarted' : 'longBreakStarted', true)
+          log.info(`Stretchly: starting ${breakName} break`)
+        }
+        if (breakSession === session && session.manualAwait) {
+          breakWin.webContents.send('enter-manual-await', isMini ? 'miniBreak' : 'longBreak')
+        }
+        breakWin.webContents.send('break-health-state', danger, settings.get('breakHealthMode'))
+        if (!settings.get('fullscreen') && process.platform !== 'darwin') {
+          setTimeout(() => {
+            breakWin.center()
+          }, 0)
+        }
+        updateTray()
+      }
+      ipcMain.on(loadedChannel, onBreakLoaded)
+
+      breakWin.loadURL(isBlank ? modalPath + '?blank=1' : modalPath)
+      // kiosk fullscreen owns its own Space; CanJoinAllSpaces would eject it (menu bar returns)
+      if (!(process.platform === 'darwin' && !showBreaksAsRegularWindows && settings.get('fullscreen'))) {
+        breakWin.setVisibleOnAllWorkspaces(true)
+      }
+      breakWin.setAlwaysOnTop(!showBreaksAsRegularWindows, 'pop-up-menu')
+      breakWin.on('close', (e) => {
+        if (breakPlanner.scheduler.timeLeft > 0 && session.strictMode) {
+          log.info('Stretchly: preventing closing break window as in strict mode')
+          e.preventDefault()
+        }
+      })
+      breakWin.once('closed', () => {
+        ipcMain.off(loadedChannel, onBreakLoaded)
+      })
+      breakWin.webContents.on('render-process-gone', (event, details) => {
+        const currentWins = breakSession
+          ? (breakSession.type === 'mini' ? miniBreakWins : longBreakWins)
+          : null
+        if (recreatingBreakWindows || !currentWins || !currentWins.includes(breakWin)) {
+          return
+        }
+        log.error(`Stretchly: ${breakName} break window renderer process gone (${details?.reason}), recreating break windows`)
+        recreateBreakWindows()
+      })
+      wins.push(breakWin)
+
+      if (!settings.get('allScreens')) {
+        if (displayCount > 1) {
+          log.info('Stretchly: not showing on more Monitors as it is disabled.')
+        }
+        break
+      }
+    }
+  } catch (error) {
+    closeWindows(wins)
+    throw error
+  }
+  return wins
+}
+
+function recreateBreakWindows () {
+  if (!breakSession || recreatingBreakWindows) {
+    return
+  }
+  recreatingBreakWindows = true
+  const session = breakSession
+  try {
+    log.info(`Stretchly: recreating ${session.type === 'mini' ? 'Mini' : 'Long'} break windows for current displays`)
+    const oldWins = currentBreakWindows()
+    setCurrentBreakWindows(null)
+    closeWindows(oldWins)
+    if (breakSession !== session) {
+      return
+    }
+    const wins = createBreakWindows()
+    if (breakSession === session) {
+      session.recreationFailures = 0
+      setCurrentBreakWindows(wins)
+    } else {
+      closeWindows(wins)
+    }
+  } catch (error) {
+    log.error('Stretchly: error recreating break windows', error)
+    if (breakSession === session) {
+      setCurrentBreakWindows(null)
+      session.recreationFailures = (session.recreationFailures || 0) + 1
+      if (session.recreationFailures <= 3) {
+        scheduleBreakWindowsRecreation()
+      }
+    }
+  } finally {
+    recreatingBreakWindows = false
+  }
+}
+
+function updateBreakHealthState () {
+  const wins = currentBreakWindows()
+  if (!wins) {
+    return
+  }
+  for (const win of wins) {
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('break-health-state', danger, settings.get('breakHealthMode'))
+    }
+  }
+}
+
+function breakComplete (shouldPlaySound, windows, breakType) {
+  const endBreakShortcut = breakSession?.endBreakShortcut || settings.get('endBreakShortcut')
+  if (endBreakShortcut && globalShortcut.isRegistered(endBreakShortcut)) {
+    globalShortcut.unregister(endBreakShortcut)
+  }
+  clearTimeout(displayChangeTimeout)
+  displayChangeTimeout = null
+  breakSession = null
   if (shouldPlaySound && !settings.get('silentNotifications')) {
     const audio = breakType === 'mini' ? 'miniBreakEndSound' : 'longBreakEndSound'
     processWin.webContents.send('play-sound', settings.get(audio), settings.get('volume'))
@@ -1239,6 +1332,7 @@ function increaseDanger (amount) {
   }
   danger = Math.min(danger + amount, 10)
   log.info(`Stretchly: danger increased to ${danger}`)
+  updateBreakHealthState()
 }
 
 function decreaseDanger (amount) {
@@ -1247,12 +1341,16 @@ function decreaseDanger (amount) {
   }
   danger = Math.max(danger - amount, 0)
   log.info(`Stretchly: danger decreased to ${danger}`)
+  updateBreakHealthState()
 }
 
 function enterManualAwaitPhase (type, shouldPlaySound) {
   const isMini = type === 'mini'
   const manualSettingKey = isMini ? 'miniBreakManualFinish' : 'longBreakManualFinish'
   if (!settings.get(manualSettingKey)) return
+  if (breakSession) {
+    breakSession.manualAwait = true
+  }
   if (shouldPlaySound && !settings.get('silentNotifications')) {
     const audioKey = isMini ? 'miniBreakEndSound' : 'longBreakEndSound'
     processWin.webContents.send('play-sound', settings.get(audioKey), settings.get('volume'))
@@ -1272,6 +1370,10 @@ const enterMiniBreakManualContinuation = (shouldPlaySound) => enterManualAwaitPh
 const enterLongBreakManualContinuation = (shouldPlaySound) => enterManualAwaitPhase('long', shouldPlaySound)
 
 function finishMiniBreak (shouldPlaySound = true, shouldPlanNext = true) {
+  if (!isActiveBreakOfType('mini')) {
+    log.info('Stretchly: ignoring finish request for a Mini break that is no longer active')
+    return
+  }
   miniBreakWins = breakComplete(shouldPlaySound, miniBreakWins, 'mini')
   log.info(`Stretchly: finishing Mini break (shouldPlanNext: ${shouldPlanNext})`)
   if (shouldPlanNext) {
@@ -1283,6 +1385,10 @@ function finishMiniBreak (shouldPlaySound = true, shouldPlanNext = true) {
 }
 
 function finishLongBreak (shouldPlaySound = true, shouldPlanNext = true) {
+  if (!isActiveBreakOfType('long')) {
+    log.info('Stretchly: ignoring finish request for a Long break that is no longer active')
+    return
+  }
   longBreakWins = breakComplete(shouldPlaySound, longBreakWins, 'long')
   log.info(`Stretchly: finishing Long break (shouldPlanNext: ${shouldPlanNext})`)
   if (shouldPlanNext) {
@@ -1294,6 +1400,10 @@ function finishLongBreak (shouldPlaySound = true, shouldPlanNext = true) {
 }
 
 function postponeMiniBreak () {
+  if (!isActiveBreakOfType('mini')) {
+    log.info('Stretchly: ignoring postponement request for a Mini break that is no longer active')
+    return
+  }
   increaseDanger(1)
   miniBreakWins = breakComplete(false, miniBreakWins, 'mini')
   breakPlanner.postponeCurrentBreak()
@@ -1302,6 +1412,10 @@ function postponeMiniBreak () {
 }
 
 function postponeLongBreak () {
+  if (!isActiveBreakOfType('long')) {
+    log.info('Stretchly: ignoring postponement request for a Long break that is no longer active')
+    return
+  }
   increaseDanger(1)
   longBreakWins = breakComplete(false, longBreakWins, 'long')
   breakPlanner.postponeCurrentBreak()
@@ -1317,6 +1431,9 @@ function skipToMiniBreak (delay) {
   if (longBreakWins) {
     increaseDanger(2)
     longBreakWins = breakComplete(false, longBreakWins)
+  }
+  if (breakSession) {
+    breakComplete(false, null)
   }
   if (delay) {
     breakPlanner.skipToMiniBreak(delay)
@@ -1337,6 +1454,9 @@ function skipToLongBreak (delay) {
     increaseDanger(2)
     longBreakWins = breakComplete(false, longBreakWins)
   }
+  if (breakSession) {
+    breakComplete(false, null)
+  }
   if (delay) {
     breakPlanner.skipToLongBreak(delay)
     log.info(`Stretchly: skipping to Long break in ${delay}ms`)
@@ -1352,7 +1472,7 @@ function startLastBreakAgain () {
     log.info('Stretchly: no last break to start again')
     return
   }
-  if (miniBreakWins || longBreakWins) {
+  if (miniBreakWins || longBreakWins || breakSession) {
     log.info('Stretchly: not starting last break again, a break is running')
     return
   }
@@ -1374,6 +1494,9 @@ function resetBreaks () {
   }
   if (longBreakWins) {
     longBreakWins = breakComplete(false, longBreakWins)
+  }
+  if (breakSession) {
+    breakComplete(false, null)
   }
   danger = 0
   log.info(`Stretchly: danger reset to ${danger}`)
@@ -1425,6 +1548,9 @@ function pauseBreaks (milliseconds) {
   if (longBreakWins) {
     increaseDanger(2)
     finishLongBreak(false)
+  }
+  if (breakSession) {
+    breakComplete(false, null)
   }
   breakPlanner.pause(milliseconds)
   log.info(`Stretchly: pausing breaks for ${milliseconds}ms`)
@@ -1556,11 +1682,11 @@ function getTrayMenuTemplate () {
     })
   }
 
-  if ((breakPlanner.scheduler.reference === 'finishMiniBreak' && settings.get('miniBreakStrictMode') &&
-        !settings.get('showTrayMenuInStrictMode')) ||
-      (breakPlanner.scheduler.reference === 'finishLongBreak' && settings.get('longBreakStrictMode') &&
-      !settings.get('showTrayMenuInStrictMode'))
-  ) {
+  const strictBreakActive = breakSession
+    ? breakSession.strictMode
+    : ((breakPlanner.scheduler.reference === 'finishMiniBreak' && settings.get('miniBreakStrictMode')) ||
+      (breakPlanner.scheduler.reference === 'finishLongBreak' && settings.get('longBreakStrictMode')))
+  if (strictBreakActive && !settings.get('showTrayMenuInStrictMode')) {
     // empty menu, we are in strict mode
     return trayMenu
   }
@@ -1681,17 +1807,33 @@ function showNotification (text) {
   )
 }
 
-ipcMain.on('postpone-mini-break', function (event, source = 'button') {
+ipcMain.handle('send-mini-break-data', () => breakSessionData('mini'))
+
+ipcMain.handle('send-long-break-data', () => breakSessionData('long'))
+
+ipcMain.on('postpone-mini-break', function (event, sessionId, source = 'button') {
+  if (!isCurrentBreakSession('mini', sessionId)) {
+    log.info('Stretchly: ignoring postponement request from a stale Mini break window')
+    return
+  }
   log.info(`Stretchly: postponement requested during Mini break (source: ${source})`)
   postponeMiniBreak()
 })
 
-ipcMain.on('postpone-long-break', function (event, source = 'button') {
+ipcMain.on('postpone-long-break', function (event, sessionId, source = 'button') {
+  if (!isCurrentBreakSession('long', sessionId)) {
+    log.info('Stretchly: ignoring postponement request from a stale Long break window')
+    return
+  }
   log.info(`Stretchly: postponement requested during Long break (source: ${source})`)
   postponeLongBreak()
 })
 
-ipcMain.on('finish-mini-break', function (event, shouldPlaySound, manualAwaiting, source = 'button') {
+ipcMain.on('finish-mini-break', function (event, sessionId, shouldPlaySound, manualAwaiting, source = 'button') {
+  if (!isCurrentBreakSession('mini', sessionId)) {
+    log.info('Stretchly: ignoring finish/skip request from a stale Mini break window')
+    return
+  }
   log.info(`Stretchly: ${manualAwaiting ? 'finish' : 'skip'} requested during Mini break (source: ${source})`)
   if (manualAwaiting) {
     decreaseDanger(1)
@@ -1701,7 +1843,11 @@ ipcMain.on('finish-mini-break', function (event, shouldPlaySound, manualAwaiting
   finishMiniBreak(shouldPlaySound)
 })
 
-ipcMain.on('finish-long-break', function (event, shouldPlaySound, manualAwaiting, source = 'button') {
+ipcMain.on('finish-long-break', function (event, sessionId, shouldPlaySound, manualAwaiting, source = 'button') {
+  if (!isCurrentBreakSession('long', sessionId)) {
+    log.info('Stretchly: ignoring finish/skip request from a stale Long break window')
+    return
+  }
   log.info(`Stretchly: ${manualAwaiting ? 'finish' : 'skip'} requested during Long break (source: ${source})`)
   if (manualAwaiting) {
     decreaseDanger(2)

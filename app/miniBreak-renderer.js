@@ -5,8 +5,13 @@ import createRunOnce from './utils/runOnce.js'
 import './platform.js'
 
 window.onload = async (event) => {
+  const breakData = await window.breaks.getBreakData()
+  if (!breakData) {
+    // the break is already over, the main process will close this window
+    return
+  }
   const [idea, started, duration, strictMode, postpone,
-    postponePercent, backgroundColor, danger, breakHealthMode, backgroundImage] = await window.breaks.getBreakData()
+    postponePercent, backgroundColor, danger, breakHealthMode, backgroundImage, sessionId] = breakData
 
   applyBreakBackground(backgroundImage)
 
@@ -27,15 +32,18 @@ window.onload = async (event) => {
 
   new HtmlTranslate(document).translate()
   applyBreakHealthEffect(danger, breakHealthMode, miniBreakColor)
+  window.breaks.onBreakHealthState((newDanger, newBreakHealthMode) => {
+    applyBreakHealthEffect(newDanger, newBreakHealthMode, miniBreakColor)
+  })
 
   const runOnce = createRunOnce()
-  const postponeFromCLI = runOnce(() => window.breaks.postponeBreak('cli'))
-  const skipFromCLI = runOnce(() => window.breaks.finishBreak(false, 'cli'))
-  const finishFromCLI = runOnce(() => window.breaks.finishBreak(true, 'cli'))
+  const postponeFromCLI = runOnce(() => window.breaks.postponeBreak(sessionId, 'cli'))
+  const skipFromCLI = runOnce(() => window.breaks.finishBreak(sessionId, false, 'cli'))
+  const finishFromCLI = runOnce(() => window.breaks.finishBreak(sessionId, true, 'cli'))
 
-  document.querySelector('#close').onclick = runOnce(() => window.breaks.finishBreak(manualAwaiting))
+  document.querySelector('#close').onclick = runOnce(() => window.breaks.finishBreak(sessionId, manualAwaiting))
 
-  document.querySelector('#postpone').onclick = runOnce(() => window.breaks.postponeBreak())
+  document.querySelector('#postpone').onclick = runOnce(() => window.breaks.postponeBreak(sessionId))
 
   document.querySelector('.mini-break-idea').innerHTML = window.breaks.sanitizeIdea(idea)
 
@@ -80,7 +88,7 @@ window.onload = async (event) => {
     currentTimeElement.style.fontSize = `${await window.settings.get('currentTimeInBreaksFontSize')}px`
   }
 
-  manualFinishElement.onclick = runOnce(() => window.breaks.finishBreak(manualAwaiting))
+  manualFinishElement.onclick = runOnce(() => window.breaks.finishBreak(sessionId, manualAwaiting))
 
   let lastShownSecond = null
 

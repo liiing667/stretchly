@@ -1,5 +1,25 @@
-import { dangerColorForTheme } from '../app/utils/breakHealthEffect'
+import applyBreakHealthEffect, { dangerColorForTheme, removeBreakHealthEffect } from '../app/utils/breakHealthEffect'
 import 'chai/register-should'
+
+function fakeDocument () {
+  const classes = new Set()
+  const properties = new Map()
+  return {
+    body: {
+      classList: {
+        add: (name) => classes.add(name),
+        remove: (name) => classes.delete(name),
+        contains: (name) => classes.has(name)
+      },
+      style: {
+        setProperty: (name, value) => properties.set(name, value),
+        removeProperty: (name) => properties.delete(name)
+      }
+    },
+    classes,
+    properties
+  }
+}
 
 describe('dangerColorForTheme', function () {
   it('returns specific color for Green Clouds theme', function () {
@@ -39,5 +59,57 @@ describe('dangerColorForTheme', function () {
   it('returns default red when themeColor is null or undefined', function () {
     dangerColorForTheme(null).should.deep.equal([255, 36, 36, 1.0])
     dangerColorForTheme(undefined).should.deep.equal([255, 36, 36, 1.0])
+  })
+})
+
+describe('applyBreakHealthEffect', function () {
+  let doc
+
+  beforeEach(function () {
+    doc = fakeDocument()
+    globalThis.document = doc
+  })
+
+  afterEach(function () {
+    delete globalThis.document
+  })
+
+  it('adds overlay class and shadow when danger is high enough', function () {
+    applyBreakHealthEffect(5, true, '#478484')
+    doc.classes.has('break-health-mode').should.equal(true)
+    doc.properties.has('--break-health-shadow').should.equal(true)
+  })
+
+  it('does not add overlay when health mode is off', function () {
+    applyBreakHealthEffect(5, false, '#478484')
+    doc.classes.has('break-health-mode').should.equal(false)
+    doc.properties.has('--break-health-shadow').should.equal(false)
+  })
+
+  it('does not add overlay when danger is too low', function () {
+    applyBreakHealthEffect(2, true, '#478484')
+    doc.classes.has('break-health-mode').should.equal(false)
+    doc.properties.has('--break-health-shadow').should.equal(false)
+  })
+
+  it('clears the old overlay when health mode gets disabled', function () {
+    applyBreakHealthEffect(5, true, '#478484')
+    applyBreakHealthEffect(5, false, '#478484')
+    doc.classes.has('break-health-mode').should.equal(false)
+    doc.properties.has('--break-health-shadow').should.equal(false)
+  })
+
+  it('clears the old overlay when danger recovers', function () {
+    applyBreakHealthEffect(5, true, '#478484')
+    applyBreakHealthEffect(1, true, '#478484')
+    doc.classes.has('break-health-mode').should.equal(false)
+    doc.properties.has('--break-health-shadow').should.equal(false)
+  })
+
+  it('removeBreakHealthEffect clears class and shadow', function () {
+    applyBreakHealthEffect(5, true, '#478484')
+    removeBreakHealthEffect()
+    doc.classes.has('break-health-mode').should.equal(false)
+    doc.properties.has('--break-health-shadow').should.equal(false)
   })
 })

@@ -30,11 +30,12 @@ function exposeI18next () {
 function exposeBreaks (type) {
   contextBridge.exposeInMainWorld('breaks', {
     getBreakData: () => ipcRenderer.invoke(`send-${type}-break-data`),
-    finishBreak: (manualAwaiting, source) => ipcRenderer.send(`finish-${type}-break`, false, manualAwaiting, source),
-    postponeBreak: (source) => ipcRenderer.send(`postpone-${type}-break`, source),
+    finishBreak: (sessionId, manualAwaiting, source) => ipcRenderer.send(`finish-${type}-break`, sessionId, false, manualAwaiting, source),
+    postponeBreak: (sessionId, source) => ipcRenderer.send(`postpone-${type}-break`, sessionId, source),
     onPostponeRequest: (callback) => ipcRenderer.on('request-postpone-break', () => callback()),
     onSkipRequest: (callback) => ipcRenderer.on('request-skip-break', () => callback()),
     onFinishRequest: (callback) => ipcRenderer.on('request-finish-break', () => callback()),
+    onBreakHealthState: (callback) => ipcRenderer.on('break-health-state', (_event, danger, breakHealthMode) => callback(danger, breakHealthMode)),
     signalLoaded: () => ipcRenderer.send(`${type}-break-loaded`),
     onEnterManualAwait: (callback) => ipcRenderer.on('enter-manual-await', (_e, which) => callback(which)),
     sanitizeIdea: (value) => sanitizeIdea(value)

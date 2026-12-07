@@ -14,7 +14,13 @@ export function dangerColorForTheme (themeColor) {
   return dangerColors[themeColor.toLowerCase()] || defaultDangerColor
 }
 
+export function removeBreakHealthEffect () {
+  document.body.classList.remove('break-health-mode')
+  document.body.style.removeProperty('--break-health-shadow')
+}
+
 export default function applyBreakHealthEffect (danger, breakHealthMode, themeColor) {
+  removeBreakHealthEffect()
   if (!breakHealthMode || danger <= 2) return
   const strength = Math.min(danger - 2, 8) / 8
   const [r, g, b, opacityMultiplier] = dangerColorForTheme(themeColor)

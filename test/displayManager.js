@@ -201,6 +201,61 @@ describe('DisplayManager', function () {
       expect(screen.getAllDisplays).toHaveBeenCalled()
       target.id.should.equal(1)
     })
+
+    it('falls back to cursor display when screen setting is unparseable', function () {
+      mockSettings.get.mockImplementation((key) => {
+        if (key === 'allScreens') return false
+        if (key === 'screen') return 'not-a-screen'
+        return null
+      })
+      const target = displayManager.getTargetDisplay()
+      expect(screen.getDisplayNearestPoint).toHaveBeenCalled()
+      target.id.should.equal(0)
+    })
+
+    it('falls back to cursor display when screen setting is empty', function () {
+      mockSettings.get.mockImplementation((key) => {
+        if (key === 'allScreens') return false
+        if (key === 'screen') return ''
+        return null
+      })
+      const target = displayManager.getTargetDisplay()
+      expect(screen.getDisplayNearestPoint).toHaveBeenCalled()
+      target.id.should.equal(0)
+    })
+
+    it('falls back to cursor display when numeric screen setting is out of range', function () {
+      mockSettings.get.mockImplementation((key) => {
+        if (key === 'allScreens') return false
+        if (key === 'screen') return '5'
+        return null
+      })
+      const target = displayManager.getTargetDisplay()
+      expect(screen.getDisplayNearestPoint).toHaveBeenCalled()
+      target.id.should.equal(0)
+    })
+
+    it('falls back to cursor display when screen setting is not a string or number', function () {
+      mockSettings.get.mockImplementation((key) => {
+        if (key === 'allScreens') return false
+        if (key === 'screen') return { name: 'secondary' }
+        return null
+      })
+      const target = displayManager.getTargetDisplay()
+      expect(screen.getDisplayNearestPoint).toHaveBeenCalled()
+      target.id.should.equal(0)
+    })
+
+    it('returns valid bounds when screen setting is unparseable', function () {
+      mockSettings.get.mockImplementation((key) => {
+        if (key === 'allScreens') return false
+        if (key === 'screen') return 'not-a-screen'
+        return null
+      })
+      const position = displayManager.getWindowPosition()
+      Number.isNaN(position.x).should.equal(false)
+      Number.isNaN(position.y).should.equal(false)
+    })
   })
 
   describe('Error Handling', function () {

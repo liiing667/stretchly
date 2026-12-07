@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 - CLI command and shortcut to start the last break again
 
 ### Fixed
+- break windows now follow display hot-plug, display metrics, and display-related preference changes during a break, and recover when a break window's renderer crashes
+- unparseable saved `screen` values no longer break break window positioning and fall back to the cursor display
+- Break Health Mode overlay is now cleared when the mode is disabled or health recovers while a break is shown
+- break countdown, skip, and finish are now adjudicated by the current break session, so windows from an older break can no longer affect a new one
 - detect Do Not Disturb on macOS 27 and later using active Focus assertions, with Full Disk Access guidance when access is denied
 - open preferences windows now show restored values immediately
 - fix styling when using different Mini and Long break colors

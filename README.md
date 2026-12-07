@@ -436,6 +436,8 @@ By default, when breaks are shown on all screens (`allScreens: true`), the count
 
 This option has no effect when `allScreens` is `false` or when `showBreaksAsRegularWindows` is `true`. Invalid values fall back to `"all"`.
 
+If displays are connected, disconnected, or reconfigured while a break is shown, the break windows are recreated on the current displays and the countdown continues unaffected.
+
 ### Control break reminders based on running programs
 
 By editing `appExclusions` in the preferences file, you can automatically control when Stretchly schedules break reminders based on running programs.
@@ -518,6 +520,8 @@ In case you have disabled showing of breaks on all monitors, you can specify whi
 - `"primary"` - primary monitor as given by OS
 - `"cursor"` - monitor where there is cursor
 - `"0"` (or `0`), `"1"`, `"2"` etc, where `"0"` is the first monitor returned by OS and so forth
+
+Invalid or unavailable values fall back to the monitor where the cursor is.
 
 ### Show current time in breaks [![Advanced Preferences](https://img.shields.io/badge/Advanced_Preferences-✔-success)](#advanced-preferences)
 To show current time in breaks, set the value of `currentTimeInBreaks` from `false` to `true`.
