@@ -99,6 +99,18 @@ function exposeStretchly () {
   })
 }
 
+function exposeWorkScenes () {
+  contextBridge.exposeInMainWorld('workScenes', {
+    state: () => ipcRenderer.invoke('work-scenes-state'),
+    save: (scene) => ipcRenderer.invoke('work-scene-save', scene),
+    remove: (id) => ipcRenderer.invoke('work-scene-delete', id),
+    preview: (scene) => ipcRenderer.invoke('work-scene-preview', scene),
+    activate: (id) => ipcRenderer.invoke('work-scene-activate', id),
+    restorePrevious: () => ipcRenderer.invoke('work-scene-restore'),
+    onState: (callback) => ipcRenderer.on('work-scenes-state', (_event, state) => callback(state))
+  })
+}
+
 function exposeUtils () {
   const i18n = {
     t: (key, options) => ipcRenderer.invoke('i18next-translate', key, options)
@@ -132,5 +144,6 @@ export {
   exposeSettings,
   exposeStretchly,
   exposeRuntime,
-  exposeUtils
+  exposeUtils,
+  exposeWorkScenes
 }

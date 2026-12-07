@@ -65,40 +65,134 @@ function onShortcut ({ name, duration, settings, log, breakPlanner, functions })
   }
 }
 
-function setupBreak ({ name, duration, shortcutText, settings, log, globalShortcut, breakPlanner, functions }) {
-  const shortcut = globalShortcut.register(shortcutText, () => onShortcut({ name, duration, settings, log, breakPlanner, functions }))
+function setupBreak ({
+  name, duration, shortcutText, settings, log, globalShortcut,
+  breakPlanner, functions, isActive = () => true
+}) {
+  if (!shortcutText) return false
+
+  let shortcut
+  try {
+    shortcut = globalShortcut.register(shortcutText, () => {
+      if (!isActive()) {
+        log.info(`Stretchly: ignoring stale ${name} shortcut (${shortcutText})`)
+        return
+      }
+      onShortcut({ name, duration, settings, log, breakPlanner, functions })
+    })
+  } catch (error) {
+    log.warn(`Stretchly: ${name} registration failed (${shortcutText}): ${error.message}`)
+    return false
+  }
 
   if (shortcut) {
     log.info(`Stretchly: ${name} registration successful (${shortcutText})`)
+    return true
   } else {
-    log.warn(`Stretchly: ${name} registration failed`)
+    log.warn(`Stretchly: ${name} registration failed (${shortcutText})`)
+    return false
   }
 }
 
-function registerBreakShortcuts ({ settings, log, globalShortcut, breakPlanner, functions }) {
+function collectBreakShortcuts (settings) {
+  const entries = []
   for (const name of Object.keys(shortcuts)) {
     const shortcutText = settings.get(name)
     if (!shortcutText) continue
+    entries.push({ name, duration: undefined, shortcutText })
+  }
+  for (const { duration, shortcut } of pauseBreaksDurations(settings)) {
+    if (!shortcut) continue
+    entries.push({ name: 'pauseBreaksDurations', duration, shortcutText: shortcut })
+  }
+  return entries
+}
 
-    setupBreak({
-      name,
-      shortcutText,
+function registerShortcutEntries ({
+  entries, settings, log, globalShortcut, breakPlanner, functions, isActive
+}) {
+  const registered = []
+  for (const entry of entries) {
+    const success = setupBreak({
+      ...entry,
       settings,
       log,
       globalShortcut,
       breakPlanner,
-      functions
+      functions,
+      isActive
     })
+    if (!success) {
+      for (const registeredEntry of registered) {
+        globalShortcut.unregister(registeredEntry.shortcutText)
+      }
+      return { success: false, entries: [], failedEntry: entry }
+    }
+    registered.push(entry)
   }
-  for (const { duration, shortcut } of pauseBreaksDurations(settings)) {
-    if (!shortcut) continue
-    setupBreak({ name: 'pauseBreaksDurations', duration, shortcutText: shortcut, settings, log, globalShortcut, breakPlanner, functions })
+  return { success: true, entries: registered }
+}
+
+function registerBreakShortcuts ({
+  settings, log, globalShortcut, breakPlanner, functions, isActive
+}) {
+  return registerShortcutEntries({
+    entries: collectBreakShortcuts(settings),
+    settings,
+    log,
+    globalShortcut,
+    breakPlanner,
+    functions,
+    isActive
+  })
+}
+
+function replaceBreakShortcuts ({
+  oldEntries = [], newEntries, settings, log, globalShortcut,
+  breakPlanner, functions, isActive
+}) {
+  for (const entry of oldEntries) {
+    globalShortcut.unregister(entry.shortcutText)
+  }
+
+  const registration = registerShortcutEntries({
+    entries: newEntries,
+    settings,
+    log,
+    globalShortcut,
+    breakPlanner,
+    functions,
+    isActive
+  })
+
+  if (registration.success) {
+    return registration
+  }
+
+  const rollback = registerShortcutEntries({
+    entries: oldEntries,
+    settings,
+    log,
+    globalShortcut,
+    breakPlanner,
+    functions,
+    isActive: () => true
+  })
+
+  return {
+    success: false,
+    entries: rollback.success ? oldEntries : [],
+    failedEntry: registration.failedEntry,
+    rollbackRestored: rollback.success
   }
 }
 
 export {
   calculateInterval,
+  collectBreakShortcuts,
   onShortcut,
   registerBreakShortcuts,
+  registerShortcutEntries,
+  replaceBreakShortcuts,
   setupBreak
 }

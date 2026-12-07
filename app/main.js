@@ -32,6 +32,7 @@ import { pauseMenu } from './utils/pauseMenu.js'
 import defaultSettings from './utils/defaultSettings.js'
 import StatusMessages from './utils/statusMessages.js'
 import DisplayManager from './utils/displayManager.js'
+import WorkSceneManager from './utils/workSceneManager.js'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = dirname(__filename)
@@ -86,6 +87,7 @@ let preferencesWin = null
 let welcomeWin = null
 let advancedPreferencesWin = null
 let syncPreferencesWin = null
+let workScenesWin = null
 let settings
 let pausedForSuspendOrLock = false
 let nextIdea = null
@@ -95,6 +97,8 @@ let updateChecker
 let currentTrayIconPath = null
 let currentTrayMenuTemplate = null
 let trayUpdateIntervalObj = null
+let workSceneManager = null
+let currentShortcutEntries = []
 
 if (insideWindowsPortable()) {
   const portableDataPath = join(process.env.PORTABLE_EXECUTABLE_DIR, 'Data')
@@ -578,13 +582,34 @@ async function initialize (isAppStart = true) {
   }
   globalShortcut.unregisterAll()
 
-  registerBreakShortcuts({
+  const shortcutRegistration = registerBreakShortcuts({
     settings,
     log,
     globalShortcut,
     breakPlanner,
     functions: { pauseBreaks, resumeBreaks, skipToLongBreak, skipToMiniBreak, resetBreaks, startLastBreakAgain }
   })
+  currentShortcutEntries = shortcutRegistration.entries
+
+  workSceneManager = new WorkSceneManager({
+    settings,
+    globalShortcut,
+    appExclusionsManager: breakPlanner.appExclusionsManager,
+    breakPlanner,
+    functions: { pauseBreaks, resumeBreaks, skipToLongBreak, skipToMiniBreak, resetBreaks, startLastBreakAgain },
+    currentShortcutEntries,
+    logger: log
+  })
+  workSceneManager.on('changed', state => {
+    if (workScenesWin) {
+      workScenesWin.webContents.send('work-scenes-state', state)
+    }
+    updateTray()
+  })
+
+  if (workScenesWin) {
+    workScenesWin.webContents.send('work-scenes-state', workSceneManager.state())
+  }
 
   updateTray()
 }
@@ -789,6 +814,38 @@ function createAdvancedPreferencesWindow () {
   })
   advancedPreferencesWin.once('closed', () => {
     advancedPreferencesWin = null
+  })
+}
+
+function createWorkScenesWindow () {
+  if (workScenesWin) {
+    workScenesWin.show()
+    return
+  }
+  const modalPath = 'file://' + join(__dirname, '/work-scenes.html')
+  workScenesWin = new BrowserWindow({
+    x: displayManager.getDisplayX(-1, 920),
+    y: displayManager.getDisplayY(-1, 720),
+    width: 920,
+    height: 720,
+    minWidth: 760,
+    minHeight: 560,
+    show: false,
+    autoHideMenuBar: true,
+    icon: windowIconPath(),
+    backgroundColor: '#EDEDED',
+    webPreferences: {
+      preload: join(__dirname, './work-scenes-preload.mjs'),
+      sandbox: false
+    }
+  })
+  workScenesWin.webContents.loadURL(modalPath)
+  workScenesWin.once('ready-to-show', () => {
+    workScenesWin.center()
+    workScenesWin.show()
+  })
+  workScenesWin.once('closed', () => {
+    workScenesWin = null
   })
 }
 
@@ -1444,6 +1501,33 @@ function resumeBreaks (notify = true) {
   updateTray()
 }
 
+async function activateWorkSceneFromTray (id) {
+  if (!workSceneManager) return
+  const result = await workSceneManager.activateScene(id)
+  if (workScenesWin && result.state) {
+    workScenesWin.webContents.send('work-scenes-state', result.state)
+  }
+  if (!result.success) {
+    showNotification(i18next.t('main.workSceneActivationFailed', {
+      scene: result.lastFailure?.sceneName || '',
+      shortcut: result.failedShortcut || ''
+    }))
+  }
+  updateTray()
+}
+
+async function restorePreviousWorkScene () {
+  if (!workSceneManager) return
+  const result = await workSceneManager.restorePrevious()
+  if (workScenesWin && result.state) {
+    workScenesWin.webContents.send('work-scenes-state', result.state)
+  }
+  if (!result.success) {
+    showNotification(i18next.t('main.workSceneRestoreFailed'))
+  }
+  updateTray()
+}
+
 function createPreferencesWindow () {
   if (preferencesWin) {
     preferencesWin.show()
@@ -1624,6 +1708,35 @@ function getTrayMenuTemplate () {
       label: i18next.t('main.resetBreaks'),
       accelerator: settings.get('resetBreaksShortcut') || null,
       click: resetBreaks
+    })
+  }
+
+  const workSceneItems = workSceneManager
+    ? workSceneManager.listScenes().map(scene => ({
+        label: scene.name,
+        type: 'checkbox',
+        checked: workSceneManager.activeWorkScene?.id === scene.id,
+        click: () => activateWorkSceneFromTray(scene.id)
+      }))
+    : []
+  if (workSceneManager) {
+    trayMenu.push({
+      label: i18next.t('main.workScenes'),
+      submenu: [
+        ...(workSceneItems.length > 0
+          ? workSceneItems
+          : [{ label: i18next.t('main.noWorkScenes'), enabled: false }]),
+        { type: 'separator' },
+        {
+          label: i18next.t('main.restorePreviousWorkScene'),
+          enabled: Boolean(workSceneManager.previousWorkScene),
+          click: () => restorePreviousWorkScene()
+        },
+        {
+          label: i18next.t('main.manageWorkScenes'),
+          click: () => createWorkScenesWindow()
+        }
+      ]
     })
   }
 
@@ -1822,8 +1935,45 @@ ipcMain.on('open-preferences', function (event) {
   createPreferencesWindow()
 })
 
+ipcMain.on('open-work-scenes', function (event) {
+  createWorkScenesWindow()
+})
+
 ipcMain.handle('current-settings', (event) => {
   return settings.store
+})
+
+ipcMain.handle('work-scenes-state', () => {
+  return workSceneManager?.state() ?? null
+})
+
+ipcMain.handle('work-scene-save', (event, scene) => {
+  const savedScene = workSceneManager.saveScene(scene)
+  return {
+    success: true,
+    scene: savedScene,
+    state: workSceneManager.state()
+  }
+})
+
+ipcMain.handle('work-scene-delete', (event, id) => {
+  const result = workSceneManager.deleteScene(id)
+  return {
+    ...result,
+    state: workSceneManager.state()
+  }
+})
+
+ipcMain.handle('work-scene-preview', (event, scene) => {
+  return workSceneManager.previewScene(scene)
+})
+
+ipcMain.handle('work-scene-activate', async (event, id) => {
+  return workSceneManager.activateScene(id)
+})
+
+ipcMain.handle('work-scene-restore', async () => {
+  return workSceneManager.restorePrevious()
 })
 
 ipcMain.handle('restore-remote-settings', (event, remoteSettings) => {

@@ -79,8 +79,6 @@ class BreaksPlanner extends EventEmitter {
           this.clear()
           log.info(`Stretchly: closing current and pausing breaks as 'pause' exclusion found running: '${exclusion}'`)
           this.emit('updateToolTip')
-        } else {
-          this.appExclusionsManager.isOnAppExclusion = false
         }
       } else if (rule === 'resume') {
         if (!this.isPaused && this.scheduler.reference !== 'finishMiniBreak' && this.scheduler.reference !== 'finishLongBreak') {
@@ -103,8 +101,6 @@ class BreaksPlanner extends EventEmitter {
           this.clear()
           log.info("Stretchly: pausing breaks as no 'resume' exclusion found running")
           this.emit('updateToolTip')
-        } else {
-          this.appExclusionsManager.isOnAppExclusion = true
         }
       }
     })

@@ -1,28 +1,59 @@
 import EventEmitter from 'events'
 import log from 'electron-log/main.js'
 import psList from 'ps-list'
+import {
+  evaluateAppExclusions,
+  normalizeAppExclusions
+} from './workScenes.js'
 
 class AppExclusionsManager extends EventEmitter {
-  constructor (settings) {
+  constructor (settings, { psListFunction = psList } = {}) {
     super()
     this.timer = null
-    this.appExclusion = settings.get('appExclusions').find(ex => ex.active)
+    this.checking = false
+    this.activeRules = []
+    this.evaluation = null
+    this.psListFunction = psListFunction
     this.appExclusionsCheckInterval = settings.get('appExclusionsCheckInterval')
-    this.reset()
-    if (this.appExclusion) {
+    this.applyPlan({
+      appExclusions: settings.get('appExclusions'),
+      revision: settings.get('workSceneRevision')
+    })
+  }
+
+  get appExclusion () {
+    return this.activeRules[0]
+  }
+
+  get revision () {
+    return this.planRevision
+  }
+
+  applyPlan ({ appExclusions, revision = 0 }) {
+    clearInterval(this.timer)
+    this.timer = null
+    this.planRevision = Number.isInteger(revision) ? revision : 0
+    this.activeRules = normalizeAppExclusions(appExclusions).filter(rule => rule.active)
+    this.evaluation = null
+    this.isOnAppExclusion = false
+    this.schedulerCleared = false
+    const plan = {
+      revision: this.planRevision,
+      appExclusions: normalizeAppExclusions(appExclusions)
+    }
+    this.plan = plan
+    if (this.activeRules.length > 0) {
       this.start()
     }
+    return plan
   }
 
   reinitialize (settings) {
-    clearInterval(this.timer)
-    this.timer = null
-    this.appExclusion = settings.get('appExclusions').find(ex => ex.active)
     this.appExclusionsCheckInterval = settings.get('appExclusionsCheckInterval')
-    this.reset()
-    if (this.appExclusion) {
-      this.start()
-    }
+    return this.applyPlan({
+      appExclusions: settings.get('appExclusions'),
+      revision: settings.get('workSceneRevision')
+    })
   }
 
   start () {
@@ -40,48 +71,61 @@ class AppExclusionsManager extends EventEmitter {
 
   reset () {
     this.isOnAppExclusion = false
-    if (this.appExclusion) {
-      this.isOnAppExclusion = this.appExclusion.rule === 'resume'
-    }
+    this.evaluation = null
+    this.schedulerCleared = false
   }
 
   async _runningAppExclusion () {
-    const runningCommands = await psList()
-    const appExclusionCommands = this.appExclusion.commands
-    let foundAppExclusion = false
-    for (const appExclusionCommand of appExclusionCommands) {
-      const found = runningCommands.find(el =>
-        (el.cmd && el.cmd.includes(appExclusionCommand)) ||
-          (el.name && el.name.includes(appExclusionCommand)))
-      if (found) {
-        foundAppExclusion = appExclusionCommand
-        break
-      }
-    }
-    return foundAppExclusion
+    const runningCommands = await this.psListFunction()
+    return evaluateAppExclusions(this.activeRules, runningCommands)
   }
 
   _checkRunningExceptions () {
-    this.timer = setInterval(async () => {
-      const appExclusion = await this._runningAppExclusion()
-      if (!this.isOnAppExclusion && appExclusion) {
-        this.isOnAppExclusion = true
-        this.emit('appExclusionStarted', this.appExclusion.rule, appExclusion)
-      }
-      if (this.isOnAppExclusion && !appExclusion) {
-        this.isOnAppExclusion = false
-        this.emit('appExclusionFinished', this.appExclusion.rule)
-      }
+    this._poll()
+    this.timer = setInterval(() => {
+      this._poll()
     }, this.appExclusionsCheckInterval)
   }
 
-  get isSchedulerCleared () {
-    if (this.appExclusion === undefined) { return false }
-    if (this.appExclusion.rule === 'pause') {
-      return this.isOnAppExclusion
-    } else {
-      return !this.isOnAppExclusion
+  async _poll () {
+    if (this.checking) return
+    this.checking = true
+    try {
+      const evaluation = await this._runningAppExclusion()
+      this._applyEvaluation(evaluation)
+    } catch (error) {
+      log.error('Stretchly: could not check app exclusions', error)
+    } finally {
+      this.checking = false
     }
+  }
+
+  _applyEvaluation (evaluation) {
+    const wasCleared = this.schedulerCleared
+    this.evaluation = evaluation
+    this.isOnAppExclusion = evaluation.isOnAppExclusion
+    this.schedulerCleared = evaluation.shouldPause
+
+    if (!wasCleared && this.schedulerCleared) {
+      this.emit('appExclusionStarted', 'pause', this._evaluationDescription(evaluation))
+    } else if (wasCleared && !this.schedulerCleared) {
+      this.emit('appExclusionFinished', 'pause')
+    }
+    this.emit('appExclusionStateChanged', evaluation)
+  }
+
+  _evaluationDescription (evaluation) {
+    const matched = evaluation.matches
+      .filter(match => match.matched)
+      .map(match => match.matchedCommands.map(item => item.command))
+      .flat()
+    if (matched.length > 0) return matched.join(', ')
+    return evaluation.reason
+  }
+
+  get isSchedulerCleared () {
+    if (this.activeRules.length === 0) return false
+    return this.schedulerCleared
   }
 }
 

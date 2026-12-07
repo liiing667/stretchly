@@ -63,6 +63,10 @@ export default {
   showBreaksAsRegularWindows: false,
   appExclusions: [],
   appExclusionsCheckInterval: 2000,
+  workScenes: [],
+  activeWorkScene: null,
+  previousWorkScene: null,
+  workSceneRevision: 0,
   pauseForSuspendOrLock: true,
   pauseBreaksDurations: [
     { duration: 1800000, shortcut: '' },
