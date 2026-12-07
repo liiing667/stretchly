@@ -95,5 +95,6 @@ export default {
   breakHealthMode: false,
   openAtLogin: false,
   forceX11OnWayland: false,
+  pausedIndefinitely: false,
   _migratedOpenAtLogin: false
 }

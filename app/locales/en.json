@@ -201,6 +201,7 @@
     "paused": "Paused",
     "indefinitely": "Indefinitely",
     "dndMode": "Do Not Disturb is on",
+    "idleMode": "Idle time",
     "appExclusion": "App exclusion rule",
     "nextLongBreak": "Next Long break",
     "nextMiniBreak": "Next Mini break",

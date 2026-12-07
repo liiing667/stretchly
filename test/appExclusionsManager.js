@@ -263,6 +263,22 @@ describe('appExclusionsManager', function () {
       resolve()
     }))
 
+  it('does not emit events from a check that finishes after stop()', () =>
+    new Promise((resolve) => {
+      settings.set('appExclusions', [{ rule: 'pause', active: true, commands: ['stretchly-test-process'] }])
+      appExclusionsManager = new AppExclusionsManager(settings)
+      appExclusionsManager.appExclusionsCheckInterval = 20
+      appExclusionsManager.stop()
+      let started = false
+      appExclusionsManager.on('appExclusionStarted', () => { started = true })
+      appExclusionsManager.start()
+      appExclusionsManager.stop()
+      setTimeout(() => {
+        started.should.be.equal(false)
+        resolve()
+      }, 120)
+    }))
+
   afterEach(async () => {
     appExclusionsManager?.stop()
     appExclusionsManager = null

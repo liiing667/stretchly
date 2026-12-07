@@ -12,6 +12,7 @@ class NaturalBreaksManager extends EventEmitter {
     this.timer = null
     this.isOnNaturalBreak = false
     this.isSchedulerCleared = false
+    this.active = false
     if (this.usingNaturalBreaks) {
       this.start()
     }
@@ -20,20 +21,26 @@ class NaturalBreaksManager extends EventEmitter {
   start () {
     if (this.timer) return
     this.usingNaturalBreaks = true
+    this.active = true
     desktopIdle.startMonitoring()
     this._checkIdleTime()
     log.info('Stretchly: starting Idle time monitoring')
   }
 
-  stop () {
+  stop ({ preserveState = false } = {}) {
     if (!this.timer) return
     this.usingNaturalBreaks = false
-    this.isOnNaturalBreak = false
-    this.isSchedulerCleared = false
+    this.active = false
+    if (!preserveState) this.resetState()
     clearInterval(this.timer)
     this.timer = null
     desktopIdle.stopMonitoring()
     log.info('Stretchly: stopping Idle time monitoring')
+  }
+
+  resetState () {
+    this.isOnNaturalBreak = false
+    this.isSchedulerCleared = false
   }
 
   get idleTime () {
@@ -46,7 +53,9 @@ class NaturalBreaksManager extends EventEmitter {
 
   _checkIdleTime () {
     let lastIdleTime = 0
+    const generation = this.active
     this.timer = setInterval(() => {
+      if (!this.active || generation !== this.active) return
       const idleTime = this.idleTime
       if (!this.isOnNaturalBreak && idleTime > 20000) {
         this.isOnNaturalBreak = true
@@ -58,7 +67,7 @@ class NaturalBreaksManager extends EventEmitter {
           this.emit('naturalBreakFinished')
         }
       }
-      if (this.isOnNaturalBreak && idleTime > this.settings.get('naturalBreaksInactivityResetTime')) {
+      if (this.isOnNaturalBreak && idleTime > this.settings.get('naturalBreaksInactivityResetTime') && !this.isSchedulerCleared) {
         this.isSchedulerCleared = true
         this.emit('clearBreakScheduler')
       }

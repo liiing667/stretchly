@@ -68,6 +68,61 @@ describe('naturalBreaksManager', function () {
     naturalBreaksManager.timer.should.be.equal(timer)
   })
 
+  it('emits clearBreakScheduler only once while idle stays above the reset time', () => new Promise((resolve) => {
+    naturalBreaksManager.stop()
+    naturalBreaksManager.naturalBreaksCheckInterval = 20
+    let mockedIdleTime = 0
+    Object.defineProperty(naturalBreaksManager, 'idleTime', { get: () => mockedIdleTime, configurable: true })
+    const resetTime = naturalBreaksManager.settings.get('naturalBreaksInactivityResetTime')
+    mockedIdleTime = resetTime + 50000
+    let clearCount = 0
+    naturalBreaksManager.on('clearBreakScheduler', () => { clearCount += 1 })
+    naturalBreaksManager.start()
+    setTimeout(() => {
+      clearCount.should.be.equal(1)
+      naturalBreaksManager.isSchedulerCleared.should.be.equal(true)
+      naturalBreaksManager.stop()
+      resolve()
+    }, 150)
+  }))
+
+  it('emits naturalBreakFinished once after activity returns', () => new Promise((resolve) => {
+    naturalBreaksManager.stop()
+    naturalBreaksManager.naturalBreaksCheckInterval = 20
+    let mockedIdleTime = 0
+    Object.defineProperty(naturalBreaksManager, 'idleTime', { get: () => mockedIdleTime, configurable: true })
+    const resetTime = naturalBreaksManager.settings.get('naturalBreaksInactivityResetTime')
+    mockedIdleTime = resetTime + 50000
+    let finishedCount = 0
+    naturalBreaksManager.on('naturalBreakFinished', () => { finishedCount += 1 })
+    naturalBreaksManager.start()
+    setTimeout(() => {
+      mockedIdleTime = 0
+      setTimeout(() => {
+        naturalBreaksManager.stop()
+        finishedCount.should.be.equal(1)
+        naturalBreaksManager.isSchedulerCleared.should.be.equal(false)
+        resolve()
+      }, 100)
+    }, 80)
+  }))
+
+  it('does not emit events from ticks after stop()', () => new Promise((resolve) => {
+    naturalBreaksManager.stop()
+    naturalBreaksManager.naturalBreaksCheckInterval = 20
+    let mockedIdleTime = 0
+    Object.defineProperty(naturalBreaksManager, 'idleTime', { get: () => mockedIdleTime, configurable: true })
+    mockedIdleTime = naturalBreaksManager.settings.get('naturalBreaksInactivityResetTime') + 50000
+    let clearCount = 0
+    naturalBreaksManager.on('clearBreakScheduler', () => { clearCount += 1 })
+    naturalBreaksManager.start()
+    naturalBreaksManager.stop()
+    setTimeout(() => {
+      clearCount.should.be.equal(0)
+      resolve()
+    }, 120)
+  }))
+
   afterEach(async () => {
     naturalBreaksManager.stop()
     naturalBreaksManager = null

@@ -6,6 +6,7 @@ class AppExclusionsManager extends EventEmitter {
   constructor (settings) {
     super()
     this.timer = null
+    this.active = false
     this.appExclusion = settings.get('appExclusions').find(ex => ex.active)
     this.appExclusionsCheckInterval = settings.get('appExclusionsCheckInterval')
     this.reset()
@@ -17,6 +18,7 @@ class AppExclusionsManager extends EventEmitter {
   reinitialize (settings) {
     clearInterval(this.timer)
     this.timer = null
+    this.active = false
     this.appExclusion = settings.get('appExclusions').find(ex => ex.active)
     this.appExclusionsCheckInterval = settings.get('appExclusionsCheckInterval')
     this.reset()
@@ -27,15 +29,22 @@ class AppExclusionsManager extends EventEmitter {
 
   start () {
     if (this.timer) return
+    this.active = true
     this._checkRunningExceptions()
     log.info('Stretchly: starting App exclusions monitoring')
   }
 
-  stop () {
+  stop ({ preserveState = false } = {}) {
     if (!this.timer) return
+    this.active = false
+    if (!preserveState) this.resetState()
     clearInterval(this.timer)
     this.timer = null
     log.info('Stretchly: stopping App exclusions monitoring')
+  }
+
+  resetState () {
+    this.reset()
   }
 
   reset () {
@@ -62,8 +71,11 @@ class AppExclusionsManager extends EventEmitter {
   }
 
   _checkRunningExceptions () {
+    const generation = this.active
     this.timer = setInterval(async () => {
+      if (!this.active || generation !== this.active) return
       const appExclusion = await this._runningAppExclusion()
+      if (!this.active || generation !== this.active) return
       if (!this.isOnAppExclusion && appExclusion) {
         this.isOnAppExclusion = true
         this.emit('appExclusionStarted', this.appExclusion.rule, appExclusion)

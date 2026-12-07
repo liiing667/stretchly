@@ -3,8 +3,7 @@ import { formatTimeIn } from './utils.js'
 class StatusMessages {
   constructor ({ breakPlanner, settings, i18next, humanizeDuration }) {
     this.reference = breakPlanner.scheduler.reference
-    this.doNotDisturb = breakPlanner.dndManager.isOnDnd
-    this.appExclusionPause = breakPlanner.appExclusionsManager.isSchedulerCleared
+    this.blockingReasons = breakPlanner.blockingReasons
     this.timeLeft = breakPlanner.scheduler.timeLeft
     this.timeToNextBreak = breakPlanner.timeToNextBreak
     this.isPaused = breakPlanner.isPaused
@@ -12,6 +11,20 @@ class StatusMessages {
     this.settings = settings
     this.i18next = i18next
     this.humanizeDuration = humanizeDuration
+  }
+
+  get blockingMessages () {
+    const messages = []
+    if (this.blockingReasons.has('dnd')) {
+      messages.push(this.i18next.t('statusMessages.dndMode'))
+    }
+    if (this.blockingReasons.has('idle')) {
+      messages.push(this.i18next.t('statusMessages.idleMode'))
+    }
+    if (this.blockingReasons.has('appExclusion')) {
+      messages.push(this.i18next.t('statusMessages.appExclusion'))
+    }
+    return messages
   }
 
   get trayMessage () {
@@ -33,14 +46,9 @@ class StatusMessages {
       }
     }
 
-    if (this.doNotDisturb) {
-      message += this.i18next.t('statusMessages.paused') + ' - ' + this.i18next.t('statusMessages.dndMode')
-      return message
-    }
-
-    if (this.appExclusionPause) {
-      message += this.i18next.t('statusMessages.paused') + ' - ' + this.i18next.t('statusMessages.appExclusion')
-      return message
+    const blockingMessages = this.blockingMessages
+    if (blockingMessages.length > 0) {
+      return this.i18next.t('statusMessages.paused') + ' - ' + blockingMessages.join(', ')
     }
 
     const longBreakInterval = this.settings.get('longBreakInterval') + 1

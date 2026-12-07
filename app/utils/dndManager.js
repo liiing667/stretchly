@@ -16,6 +16,7 @@ class DndManager extends EventEmitter {
     this.monitorDndCheckInterval = settings.get('monitorDndCheckInterval')
     this.timer = null
     this.isOnDnd = false
+    this.active = false
 
     this._unsupDEErrorShown = false
     this._errorLogged = {}
@@ -28,6 +29,7 @@ class DndManager extends EventEmitter {
   start () {
     if (this.timer) return
     this.monitorDnd = true
+    this.active = true
     this._checkDnd()
     log.info('Stretchly: starting Do Not Disturb monitoring')
     if (process.platform === 'linux') {
@@ -35,10 +37,11 @@ class DndManager extends EventEmitter {
     }
   }
 
-  stop () {
+  stop ({ preserveState = false } = {}) {
     if (!this.timer) return
     this.monitorDnd = false
-    this.isOnDnd = false
+    this.active = false
+    if (!preserveState) this.resetState()
     clearInterval(this.timer)
     this.timer = null
     if (this.__sessionBus) {
@@ -46,6 +49,10 @@ class DndManager extends EventEmitter {
       this.__sessionBus = null
     }
     log.info('Stretchly: stopping Do Not Disturb monitoring')
+  }
+
+  resetState () {
+    this.isOnDnd = false
   }
 
   get _desktopEnvironment () {
@@ -143,7 +150,7 @@ class DndManager extends EventEmitter {
 
   async _doNotDisturb () {
     // TODO also check for session state? https://github.com/felixrieseberg/electron-notification-state/tree/master#session-state
-    if (this.monitorDnd) {
+    if (this.monitorDnd && this.active) {
       if (process.platform === 'win32') {
         let wfa = 0
         try {
@@ -235,8 +242,11 @@ class DndManager extends EventEmitter {
   }
 
   _checkDnd () {
+    const generation = this.active
     this.timer = setInterval(async () => {
+      if (!this.active || generation !== this.active) return
       const doNotDisturb = await this._doNotDisturb()
+      if (!this.active || generation !== this.active) return
       if (!this.isOnDnd && doNotDisturb) {
         this.isOnDnd = true
         this.emit('dndStarted')

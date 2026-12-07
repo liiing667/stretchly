@@ -122,6 +122,34 @@ describe('dndManager', function () {
     resolve()
   }))
 
+  it('does not emit dndStarted from a check that finishes after stop()', () => new Promise((resolve) => {
+    dndManager.stop()
+    dndManager.monitorDndCheckInterval = 50
+    dndManager.start()
+    let emitted = false
+    dndManager.on('dndStarted', () => { emitted = true })
+    dndManager._doNotDisturb = async () => true
+    dndManager.stop()
+    setTimeout(() => {
+      emitted.should.be.equal(false)
+      resolve()
+    }, 200)
+  }))
+
+  it('emits dndStarted only once while DND stays enabled', () => new Promise((resolve) => {
+    dndManager.stop()
+    dndManager.monitorDndCheckInterval = 50
+    dndManager.start()
+    let startedCount = 0
+    dndManager.on('dndStarted', () => { startedCount += 1 })
+    dndManager._doNotDisturb = async () => true
+    setTimeout(() => {
+      dndManager.stop()
+      startedCount.should.be.equal(1)
+      resolve()
+    }, 250)
+  }))
+
   afterEach(async () => {
     dndManager.stop()
     dndManager = null

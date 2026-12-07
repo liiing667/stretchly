@@ -496,12 +496,23 @@ async function initialize (isAppStart = true) {
     breakPlanner.on('updateToolTip', function () {
       updateTray()
     })
+    if (settings.get('pausedIndefinitely')) {
+      breakPlanner.pause(1)
+      log.info('Stretchly: restoring indefinite pause from previous session')
+    }
   } else {
-    breakPlanner.clear()
-    breakPlanner.appExclusionsManager.reinitialize(settings)
-    breakPlanner.doNotDisturb(settings.get('monitorDnd'))
-    breakPlanner.naturalBreaks(settings.get('naturalBreaks'))
-    breakPlanner.nextBreak()
+    if (breakPlanner.isPaused) {
+      breakPlanner.keepPausedAfterSettingsChange()
+    } else {
+      breakPlanner.appExclusionsManager.reinitialize(settings)
+      breakPlanner.doNotDisturb(settings.get('monitorDnd'))
+      breakPlanner.naturalBreaks(settings.get('naturalBreaks'))
+      breakPlanner.clear()
+      breakPlanner.syncBlockingReasons()
+      if (!breakPlanner.isBlocked) {
+        breakPlanner.nextBreak()
+      }
+    }
   }
 
   autostartManager = new AutostartManager({
@@ -620,9 +631,7 @@ i18next.on('languageChanged', () => {
 function onSuspendOrLock () {
   log.info('System: suspend or lock')
   if (settings.get('pauseForSuspendOrLock')) {
-    if (breakPlanner.isPaused || breakPlanner.dndManager.isOnDnd ||
-      breakPlanner.naturalBreaksManager.isSchedulerCleared ||
-      breakPlanner.appExclusionsManager.isSchedulerCleared) {
+    if (breakPlanner.isPaused || breakPlanner.isBlocked) {
       log.info('Stretchly: not pausing for suspendOrLock because paused already')
     } else {
       pausedForSuspendOrLock = true
@@ -686,11 +695,7 @@ function trayIconUseDarkColors () {
 function trayIconPath () {
   const useDarkColors = trayIconUseDarkColors()
   const params = {
-    paused:
-      breakPlanner.isPaused ||
-      breakPlanner.dndManager.isOnDnd ||
-      breakPlanner.naturalBreaksManager.isSchedulerCleared ||
-      breakPlanner.appExclusionsManager.isSchedulerCleared,
+    paused: breakPlanner.isPaused || breakPlanner.isBlocked,
     monochrome: settings.get('useMonochromeTrayIcon'),
     inverted: useDarkColors,
     darkMode: useDarkColors,
@@ -1356,7 +1361,7 @@ function startLastBreakAgain () {
     log.info('Stretchly: not starting last break again, a break is running')
     return
   }
-  if (breakPlanner.isPaused || breakPlanner.dndManager.isOnDnd || breakPlanner.appExclusionsManager.isSchedulerCleared) {
+  if (breakPlanner.isPaused || breakPlanner.isBlocked) {
     log.info('Stretchly: not starting last break again, breaks are paused')
     return
   }
@@ -1432,8 +1437,8 @@ function pauseBreaks (milliseconds) {
 }
 
 function resumeBreaks (notify = true) {
-  if (breakPlanner.dndManager.isOnDnd) {
-    log.info('Stretchly: not resuming breaks because in Do Not Disturb')
+  if (breakPlanner.isBlocked) {
+    log.info('Stretchly: not resuming breaks because a blocking reason is still active')
   } else {
     breakPlanner.resume()
     log.info('Stretchly: resuming breaks')
@@ -1565,7 +1570,7 @@ function getTrayMenuTemplate () {
     return trayMenu
   }
 
-  if (!(breakPlanner.isPaused || breakPlanner.dndManager.isOnDnd || breakPlanner.appExclusionsManager.isSchedulerCleared)) {
+  if (!(breakPlanner.isPaused || breakPlanner.isBlocked)) {
     let submenu = []
     if (settings.get('miniBreak')) {
       submenu = submenu.concat([{
@@ -1598,7 +1603,7 @@ function getTrayMenuTemplate () {
         updateTray()
       }
     })
-  } else if (!(breakPlanner.dndManager.isOnDnd || breakPlanner.appExclusionsManager.isSchedulerCleared)) {
+  } else if (!breakPlanner.isBlocked) {
     trayMenu.push({
       label: i18next.t('main.pause'),
       submenu: [

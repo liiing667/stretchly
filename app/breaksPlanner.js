@@ -14,6 +14,7 @@ class BreaksPlanner extends EventEmitter {
     this.scheduler = null
     this.isPaused = false
     this.pollersSuspended = false
+    this.blockingReasons = new Set()
     this.naturalBreaksManager = new NaturalBreaksManager(settings)
     this.dndManager = new DndManager(settings)
     this.appExclusionsManager = new AppExclusionsManager(settings)
@@ -31,83 +32,47 @@ class BreaksPlanner extends EventEmitter {
     })
 
     this.naturalBreaksManager.on('clearBreakScheduler', () => {
-      if (!this.isPaused && this.scheduler.reference !== 'finishMiniBreak' && this.scheduler.reference !== 'finishLongBreak' && this.scheduler.reference !== null) {
-        this.clear()
-        log.info('Stretchly: pausing breaks because of idle time')
-      }
+      this._addBlockingReason('idle', 'pausing breaks because of idle time')
     })
 
     this.naturalBreaksManager.on('naturalBreakFinished', () => {
-      if (!this.isPaused && this.scheduler.reference !== 'finishMiniBreak' && this.scheduler.reference !== 'finishLongBreak' && !this.dndManager.isOnDnd) {
-        this.reset()
-        log.info('Stretchly: resuming breaks after idle time')
-        this.emit('updateToolTip')
-      }
+      this._removeBlockingReason('idle', 'resuming breaks after idle time')
     })
 
     this.dndManager.on('dndStarted', () => {
-      if (!this.isPaused && this.scheduler.reference !== 'finishMiniBreak' && this.scheduler.reference !== 'finishLongBreak' && this.scheduler.reference !== null) {
-        this.clear()
-        log.info('Stretchly: pausing breaks for Do Not Distrub')
-        this.emit('updateToolTip')
-      } else {
-        this.dndManager.isOnDnd = false
-      }
+      this._addBlockingReason('dnd', 'pausing breaks for Do Not Disturb')
     })
 
     this.dndManager.on('dndFinished', () => {
-      if (!this.isPaused && this.scheduler.reference !== 'finishMiniBreak' && this.scheduler.reference !== 'finishLongBreak') {
-        this.reset()
-        log.info('Stretchly: resuming breaks for Do Not Distrub')
-        this.emit('updateToolTip')
-      }
+      this._removeBlockingReason('dnd', 'resuming breaks for Do Not Disturb')
     })
 
     this.appExclusionsManager.on('appExclusionStarted', (rule, exclusion) => {
       if (rule === 'pause') {
-        if (!this.isPaused && this.scheduler.reference !== 'finishMiniBreak' && this.scheduler.reference !== 'finishLongBreak' && this.scheduler.reference !== null) {
-          this.clear()
-          log.info(`Stretchly: pausing breaks as 'pause' exclusion found running: '${exclusion}'`)
-          this.emit('updateToolTip')
-        } else if (!this.isPaused && this.scheduler.reference === 'finishLongBreak') {
-          this.emit('finishLongBreak', false, false)
-          this.clear()
+        if (this._isBreakRunning()) {
+          if (this.scheduler.reference === 'finishLongBreak') {
+            this.emit('finishLongBreak', false, false)
+          } else {
+            this.emit('finishMiniBreak', false, false)
+          }
           log.info(`Stretchly: closing current and pausing breaks as 'pause' exclusion found running: '${exclusion}'`)
-          this.emit('updateToolTip')
-        } else if (!this.isPaused && this.scheduler.reference === 'finishMiniBreak') {
-          this.emit('finishMiniBreak', false, false)
-          this.clear()
-          log.info(`Stretchly: closing current and pausing breaks as 'pause' exclusion found running: '${exclusion}'`)
-          this.emit('updateToolTip')
         } else {
-          this.appExclusionsManager.isOnAppExclusion = false
+          log.info(`Stretchly: pausing breaks as 'pause' exclusion found running: '${exclusion}'`)
         }
+        this._addBlockingReason('appExclusion', undefined, { whileBreakRunning: true })
       } else if (rule === 'resume') {
-        if (!this.isPaused && this.scheduler.reference !== 'finishMiniBreak' && this.scheduler.reference !== 'finishLongBreak') {
-          this.reset()
-          log.info(`Stretchly: resuming breaks as 'resume' exclusion found running: '${exclusion}'`)
-          this.emit('updateToolTip')
-        }
+        this._removeBlockingReason('appExclusion', `resuming breaks as 'resume' exclusion found running: '${exclusion}'`)
       }
     })
 
     this.appExclusionsManager.on('appExclusionFinished', (rule) => {
       if (rule === 'pause') {
-        if (!this.isPaused && this.scheduler.reference !== 'finishMiniBreak' && this.scheduler.reference !== 'finishLongBreak') {
-          this.reset()
-          log.info("Stretchly: resuming breaks as no 'pause' exclusion found running")
-          this.emit('updateToolTip')
-        }
+        this._removeBlockingReason('appExclusion', "resuming breaks as no 'pause' exclusion found running")
       } else if (rule === 'resume') {
-        if (!this.isPaused && this.scheduler.reference !== 'finishMiniBreak' && this.scheduler.reference !== 'finishLongBreak' && this.scheduler.reference !== null) {
-          this.clear()
-          log.info("Stretchly: pausing breaks as no 'resume' exclusion found running")
-          this.emit('updateToolTip')
-        } else {
-          this.appExclusionsManager.isOnAppExclusion = true
-        }
+        this._addBlockingReason('appExclusion', "pausing breaks as no 'resume' exclusion found running")
       }
     })
+
   }
 
   nextBreak () {
@@ -208,18 +173,49 @@ class BreaksPlanner extends EventEmitter {
   }
 
   clear () {
-    this.scheduler.cancel()
+    if (this.scheduler) this.scheduler.cancel()
     this.breakNumber = 0
     this.postponesNumber = 0
+  }
+
+  get isBlocked () {
+    return this.blockingReasons.size > 0
+  }
+
+  _isBreakRunning () {
+    return this.scheduler?.reference === 'finishMiniBreak' ||
+      this.scheduler?.reference === 'finishLongBreak'
+  }
+
+  _addBlockingReason (reason, message, { whileBreakRunning = false } = {}) {
+    if (this.blockingReasons.has(reason)) return
+    if (this._isBreakRunning() && !whileBreakRunning) return
+    this.blockingReasons.add(reason)
+    if (this.scheduler && this.scheduler.reference !== null) {
+      this.clear()
+    }
+    if (message) log.info(`Stretchly: ${message}`)
+    this.emit('updateToolTip')
+  }
+
+  _removeBlockingReason (reason, message) {
+    if (!this.blockingReasons.has(reason)) return
+    this.blockingReasons.delete(reason)
+    if (message) log.info(`Stretchly: ${message}`)
+    if (!this.isBlocked && !this.isPaused) {
+      this.nextBreak()
+    }
+    this.emit('updateToolTip')
   }
 
   pause (milliseconds) {
     this.clear()
     this.isPaused = true
     this.pollersSuspended = true
-    this.naturalBreaksManager.stop()
-    this.dndManager.stop()
-    this.appExclusionsManager.stop()
+    this.settings.set('pausedIndefinitely', milliseconds === 1)
+    this.naturalBreaksManager.stop({ preserveState: true })
+    this.dndManager.stop({ preserveState: true })
+    this.appExclusionsManager.stop({ preserveState: true })
     if (milliseconds !== 1) {
       this.scheduler = new Scheduler(() => this.emit('resumeBreaks'), milliseconds, 'resumeBreaks')
       this.scheduler.plan()
@@ -227,16 +223,46 @@ class BreaksPlanner extends EventEmitter {
   }
 
   resume () {
-    this.scheduler.cancel()
+    if (this.scheduler) this.scheduler.cancel()
     this.isPaused = false
-    this.appExclusionsManager.reset()
-    this.nextBreak()
+    this.settings.set('pausedIndefinitely', false)
     if (this.pollersSuspended) {
       this.pollersSuspended = false
       if (this.settings.get('naturalBreaks')) this.naturalBreaksManager.start()
       if (this.settings.get('monitorDnd')) this.dndManager.start()
       this.appExclusionsManager.reinitialize(this.settings)
     }
+    this._syncBlockingReasons()
+    if (!this.isBlocked) {
+      this.nextBreak()
+    }
+  }
+
+  _syncBlockingReasons () {
+    if (this.naturalBreaksManager.isSchedulerCleared) {
+      this.blockingReasons.add('idle')
+    } else {
+      this.blockingReasons.delete('idle')
+    }
+    if (this.dndManager.isOnDnd) {
+      this.blockingReasons.add('dnd')
+    } else {
+      this.blockingReasons.delete('dnd')
+    }
+    if (this.appExclusionsManager.isSchedulerCleared) {
+      this.blockingReasons.add('appExclusion')
+    } else {
+      this.blockingReasons.delete('appExclusion')
+    }
+  }
+
+  syncBlockingReasons () {
+    this._syncBlockingReasons()
+  }
+
+  keepPausedAfterSettingsChange () {
+    // Monitoring stays stopped while paused; resume() restarts it from current settings.
+    this.pollersSuspended = true
   }
 
   correctScheduler () {
@@ -244,8 +270,11 @@ class BreaksPlanner extends EventEmitter {
   }
 
   reset () {
+    if (this.isPaused) return
+    this.blockingReasons.clear()
     this.clear()
-    this.resume()
+    this.nextBreak()
+    this.emit('updateToolTip')
   }
 
   get scheduledBreakType () {
@@ -268,6 +297,10 @@ class BreaksPlanner extends EventEmitter {
       this.naturalBreaksManager.start()
     } else {
       this.naturalBreaksManager.stop()
+      this.blockingReasons.delete('idle')
+      if (!this.isPaused && !this.isBlocked && this.scheduler && this.scheduler.reference === null) {
+        this.nextBreak()
+      }
     }
   }
 
@@ -276,8 +309,9 @@ class BreaksPlanner extends EventEmitter {
       this.dndManager.start()
     } else {
       this.dndManager.stop()
-      if (!this.isPaused && this.scheduler.reference === null) {
-        this.reset()
+      this.blockingReasons.delete('dnd')
+      if (!this.isPaused && !this.isBlocked && this.scheduler && this.scheduler.reference === null) {
+        this.nextBreak()
       }
     }
   }

@@ -158,6 +158,8 @@ Clicking the *Stretchly* icon in your tray area will display the current status 
 
 *Stretchly* is also monitoring Do Not Disturb mode, so breaks are paused when DnD mode is On.
 
+When more than one pause reason is active (a manual pause, idle time, Do Not Disturb or an app exclusion), the tray menu lists every active reason and breaks only resume after all of them are cleared. An indefinite manual pause is kept across restarts.
+
 *Stretchly* follows the theme of your system and is also available in dark mode.
 
 <img src="dark.png" height="340">

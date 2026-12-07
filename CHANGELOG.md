@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 - CLI command and shortcut to start the last break again
 
 ### Fixed
+- idle time no longer emits a repeated "clear break scheduler" event for every check while idle, and checks that finish after monitoring is stopped can no longer start a Do Not Disturb, idle or app exclusion pause
+- manual pause, idle time, Do Not Disturb and app exclusions now cooperate: the tray lists every active blocking reason, removing one reason no longer resumes breaks while another reason remains, and an explicit indefinite pause is restored after restarting the app
 - detect Do Not Disturb on macOS 27 and later using active Focus assertions, with Full Disk Access guidance when access is denied
 - open preferences windows now show restored values immediately
 - fix styling when using different Mini and Long break colors
