@@ -200,6 +200,8 @@
   "statusMessages": {
     "paused": "Paused",
     "indefinitely": "Indefinitely",
+    "pausedUntil": "Paused until {{time}}",
+    "pausedUntilSunrise": "Paused until sunrise at {{time}}",
     "dndMode": "Do Not Disturb is on",
     "appExclusion": "App exclusion rule",
     "nextLongBreak": "Next Long break",

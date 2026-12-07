@@ -32,6 +32,13 @@ import { pauseMenu } from './utils/pauseMenu.js'
 import defaultSettings from './utils/defaultSettings.js'
 import StatusMessages from './utils/statusMessages.js'
 import DisplayManager from './utils/displayManager.js'
+import {
+  PauseStateStore,
+  createPauseRecord,
+  createMorningPauseRecord,
+  isPauseDue,
+  normalizePauseRecord
+} from './utils/pauseState.js'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = dirname(__filename)
@@ -95,6 +102,8 @@ let updateChecker
 let currentTrayIconPath = null
 let currentTrayMenuTemplate = null
 let trayUpdateIntervalObj = null
+let pauseStore = null
+let pauseWatchdogIntervalObj = null
 
 if (insideWindowsPortable()) {
   const portableDataPath = join(process.env.PORTABLE_EXECUTABLE_DIR, 'Data')
@@ -233,13 +242,21 @@ if (!gotTheLock) {
 
       case 'pause': {
         log.info('Stretchly: pause Breaks (requested by second instance)')
-        const duration = cmd.durationToMs(settings)
-        // -1 indicates an invalid value
-        if (duration === -1) {
-          log.error('Stretchly: error when parsing duration to ms because of invalid value')
-          return
+        if (cmd.options?.duration === 'until-morning') {
+          const morningDeadline = new UntilMorning(settings).resolve()
+          pauseBreaks(morningDeadline.durationMs, {
+            source: 'cli',
+            morningDeadline
+          })
+        } else {
+          const duration = cmd.durationToMs(settings)
+          // -1 indicates an invalid value
+          if (duration === -1) {
+            log.error('Stretchly: error when parsing duration to ms because of invalid value')
+            return
+          }
+          pauseBreaks(duration, { source: 'cli' })
         }
-        pauseBreaks(duration)
         break
       }
 
@@ -467,6 +484,9 @@ async function initialize (isAppStart = true) {
       })
     })
   }
+  if (!pauseStore) {
+    pauseStore = new PauseStateStore(settings)
+  }
   backgroundImages = new BackgroundImages(settings.get('breakBackgroundImage'), settings.get('breakImageFolder'))
 
   if (!breakPlanner) {
@@ -492,7 +512,7 @@ async function initialize (isAppStart = true) {
       decreaseDanger(2)
       finishLongBreak(shouldPlaySound, shouldPlanNext)
     })
-    breakPlanner.on('resumeBreaks', () => { resumeBreaks() })
+    breakPlanner.on('resumeBreaks', () => { resumeBreaks(true, { reason: 'deadline' }) })
     breakPlanner.on('updateToolTip', function () {
       updateTray()
     })
@@ -586,6 +606,7 @@ async function initialize (isAppStart = true) {
     functions: { pauseBreaks, resumeBreaks, skipToLongBreak, skipToMiniBreak, resetBreaks, startLastBreakAgain }
   })
 
+  restorePersistedPause()
   updateTray()
 }
 
@@ -640,8 +661,11 @@ function onResumeOrUnlock () {
     pausedForSuspendOrLock = false
     resumeBreaks(false)
   } else {
-    // correct the planner for the time spent in suspend
-    breakPlanner.correctScheduler()
+    const reachedDeadline = reconcileActivePause()
+    if (!reachedDeadline) {
+      // correct the planner for the time spent in suspend
+      breakPlanner.correctScheduler()
+    }
   }
   updateTray()
 }
@@ -1377,6 +1401,7 @@ function resetBreaks () {
   }
   danger = 0
   log.info(`Stretchly: danger reset to ${danger}`)
+  cancelPersistedPause()
   breakPlanner.reset()
   log.info('Stretchly: resetting breaks')
   updateTray()
@@ -1417,7 +1442,106 @@ function loadIdeas () {
   miniBreakIdeas = new IdeasLoader(miniBreakIdeasData).ideas()
 }
 
-function pauseBreaks (milliseconds) {
+function ensurePauseStore () {
+  if (!pauseStore && settings) {
+    pauseStore = new PauseStateStore(settings)
+  }
+  return pauseStore
+}
+
+function buildPauseRecord (milliseconds, options = {}) {
+  if (options.pauseRecord) {
+    return normalizePauseRecord(options.pauseRecord)
+  }
+  if (options.morningDeadline) {
+    return createMorningPauseRecord(options.morningDeadline, {
+      source: options.source ?? 'tray'
+    })
+  }
+
+  const indefinite = milliseconds === 1 && options.deadlineEpoch === undefined
+  return createPauseRecord({
+    kind: options.kind ?? (indefinite ? 'indefinite' : 'timed'),
+    policy: options.policy ?? null,
+    source: options.source ?? 'app',
+    durationMs: indefinite ? null : milliseconds,
+    deadlineEpoch: options.deadlineEpoch ?? (indefinite ? null : Date.now() + milliseconds)
+  })
+}
+
+function startPauseWatchdog () {
+  stopPauseWatchdog()
+  pauseWatchdogIntervalObj = setInterval(() => {
+    try {
+      reconcileActivePause()
+    } catch (error) {
+      log.error(`Stretchly: pause reconciliation failed: ${error.stack}`)
+    }
+  }, 1000)
+}
+
+function stopPauseWatchdog () {
+  if (pauseWatchdogIntervalObj) {
+    clearInterval(pauseWatchdogIntervalObj)
+    pauseWatchdogIntervalObj = null
+  }
+}
+
+function reconcileActivePause () {
+  const store = ensurePauseStore()
+  const record = store?.read()
+  if (!record || record.status !== 'active' || record.deadlineEpoch === null) {
+    return false
+  }
+
+  const now = Date.now()
+  if (now < record.deadlineEpoch) {
+    return false
+  }
+
+  if (!breakPlanner?.isPaused) {
+    store.consume(now)
+    stopPauseWatchdog()
+    return true
+  }
+  if (breakPlanner.dndManager?.isOnDnd) {
+    return false
+  }
+
+  log.info('Stretchly: pause deadline reached, resuming breaks once')
+  resumeBreaks(false, { reason: 'deadline' })
+  return true
+}
+
+function restorePersistedPause () {
+  const store = ensurePauseStore()
+  if (!store) {
+    return
+  }
+  stopPauseWatchdog()
+
+  const record = store.read()
+  if (!record || record.status !== 'active') {
+    return
+  }
+  if (isPauseDue(record)) {
+    store.consume()
+    log.info('Stretchly: persisted pause deadline already passed; starting the normal break schedule')
+    return
+  }
+
+  const remaining = record.deadlineEpoch === null
+    ? 1
+    : Math.max(0, record.deadlineEpoch - Date.now())
+  pauseBreaks(remaining, { pauseRecord: record, restored: true })
+}
+
+function cancelPersistedPause () {
+  stopPauseWatchdog()
+  ensurePauseStore()?.cancel()
+}
+
+function pauseBreaks (milliseconds, options = {}) {
   if (miniBreakWins) {
     increaseDanger(1)
     finishMiniBreak(false)
@@ -1426,20 +1550,53 @@ function pauseBreaks (milliseconds) {
     increaseDanger(2)
     finishLongBreak(false)
   }
-  breakPlanner.pause(milliseconds)
+
+  const store = ensurePauseStore()
+  const record = buildPauseRecord(milliseconds, options)
+  if (store && record) {
+    store.arm(record)
+  }
+
+  breakPlanner.pause(milliseconds, {
+    pauseId: record?.id ?? null,
+    deadlineEpoch: record?.deadlineEpoch ?? null,
+    pausePolicy: record?.policy ?? null
+  })
+  if (record?.deadlineEpoch !== null && record?.deadlineEpoch !== undefined) {
+    startPauseWatchdog()
+  } else {
+    stopPauseWatchdog()
+  }
   log.info(`Stretchly: pausing breaks for ${milliseconds}ms`)
   updateTray()
 }
 
-function resumeBreaks (notify = true) {
+function resumeBreaks (notify = true, options = {}) {
   if (breakPlanner.dndManager.isOnDnd) {
     log.info('Stretchly: not resuming breaks because in Do Not Disturb')
+    updateTray()
+    return
+  }
+  if (!breakPlanner.isPaused) {
+    log.info('Stretchly: resume requested while breaks are not paused')
+    updateTray()
+    return
+  }
+
+  const store = ensurePauseStore()
+  if (options.reason === 'deadline') {
+    store?.consume()
   } else {
-    breakPlanner.resume()
-    log.info('Stretchly: resuming breaks')
-    if (notify) {
-      showNotification(i18next.t('main.resumingBreaks'))
-    }
+    store?.cancel()
+  }
+  stopPauseWatchdog()
+
+  breakPlanner.resume()
+  log.info('Stretchly: resuming breaks')
+  if (notify) {
+    showNotification(i18next.t('main.resumingBreaks'))
+  } else {
+    log.info('Stretchly: resuming breaks without notification')
   }
   updateTray()
 }
@@ -1607,8 +1764,11 @@ function getTrayMenuTemplate () {
           label: i18next.t('main.untilMorning'),
           accelerator: settings.get('pauseBreaksUntilMorningShortcut') || null,
           click: function () {
-            const untilMorning = new UntilMorning(settings).msToSunrise()
-            pauseBreaks(untilMorning)
+            const morningDeadline = new UntilMorning(settings).resolve()
+            pauseBreaks(morningDeadline.durationMs, {
+              source: 'tray',
+              morningDeadline
+            })
           }
         }, {
           type: 'separator'
@@ -1795,6 +1955,9 @@ ipcMain.handle('show-debug', (event) => {
   const breaknumber = breakPlanner.breakNumber
   const postponesnumber = breakPlanner.postponesNumber
   const doNotDisturb = breakPlanner.dndManager.isOnDnd
+  const pauseRecord = pauseStore?.read() ?? null
+  const pauseDeadline = pauseRecord?.deadlineAt ??
+    (breakPlanner.pauseDeadlineEpoch ? new Date(breakPlanner.pauseDeadlineEpoch).toISOString() : '')
   let settingsFile = settings.path
   let logsFile = log.transports.file.getFile().path
   let imagesFolder = join(app.getPath('userData'), 'images')
@@ -1814,7 +1977,8 @@ ipcMain.handle('show-debug', (event) => {
     logsFile,
     doNotDisturb,
     imagesFolder,
-    audioFolder
+    audioFolder,
+    pauseDeadline
   ]
 })
 

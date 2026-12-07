@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 - fix snap startup crash
 - improve Linux desktop integration
 - time-to-break tray icon no longer requests a missing number icon when more than 99 minutes remain
+- "Pause until morning" no longer rolls to the next day when sunrise is later in the same hour; the resolved local solar deadline is stored as an absolute time and reinterpreted across midnight, DST, sleep, and system clock changes
+- repeated scheduling of the same timer no longer creates duplicate callbacks, and a completed morning pause is consumed once across timer, wake, watchdog, and restart recovery paths
 
 ### Changed
 - Advanced Preferences and Sync Preferences are available from the tray menu

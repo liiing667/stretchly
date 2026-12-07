@@ -4,6 +4,7 @@ import 'chai/register-should'
 import Store from 'electron-store'
 import { join } from 'path'
 import { Settings, DateTime } from 'luxon'
+import MeeusSunMoon from 'meeussunmoon'
 import defaultSettings from '../app/utils/defaultSettings'
 import { rm } from 'node:fs/promises'
 
@@ -79,7 +80,12 @@ describe('UntilMorning', function () {
 
     it('msToSunrise() returns morning time the next day', function () {
       const dt = DateTime.local(2018, 8, 4, 7, 10, 0, 0, { zone: 'Europe/Amsterdam' })
-      new UntilMorning(settings).msToSunrise(dt).should.be.within(23 * 60 * 60 * 1000 - 60000, 23 * 60 * 60 * 1000 + 60000)
+      const nextDay = dt.plus({ days: 1 })
+      const nextSunrise = MeeusSunMoon.sunrise(nextDay, 52, 4)
+      const expected = Math.round(nextSunrise.diff(dt).as('milliseconds'))
+      const actual = Math.round(new UntilMorning(settings).msToSunrise(dt))
+      actual.should.equal(expected)
+      actual.should.be.within(22 * 60 * 60 * 1000, 24 * 60 * 60 * 1000)
     })
   })
 })

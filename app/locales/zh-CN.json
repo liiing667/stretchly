@@ -199,7 +199,9 @@
     "nextMiniBreak": "下次小憩",
     "afterMiniBreak_other": "{{count}} 次小憩后",
     "resuming": "继续",
-    "appExclusion": "应用程序排除规则"
+    "appExclusion": "应用程序排除规则",
+    "pausedUntil": "已暂停至 {{time}}",
+    "pausedUntilSunrise": "已暂停至日出 {{time}}"
   },
   "miniBreakIdeas": {
     "aaa": {

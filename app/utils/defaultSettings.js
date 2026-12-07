@@ -72,6 +72,7 @@ export default {
   ],
   pauseBreaksToggleShortcut: '',
   pauseBreaksUntilMorningShortcut: '',
+  activePause: null,
   screen: 'primary',
   breakContentScreen: 'all',
   trayIconStyle: 'default',

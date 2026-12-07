@@ -1,3 +1,4 @@
+import { DateTime } from 'luxon'
 import { formatTimeIn } from './utils.js'
 
 class StatusMessages {
@@ -8,6 +9,8 @@ class StatusMessages {
     this.timeLeft = breakPlanner.scheduler.timeLeft
     this.timeToNextBreak = breakPlanner.timeToNextBreak
     this.isPaused = breakPlanner.isPaused
+    this.pauseDeadlineEpoch = breakPlanner.pauseDeadlineEpoch ?? null
+    this.pausePolicy = breakPlanner.pausePolicy ?? null
     this.breakNumber = breakPlanner.breakNumber
     this.settings = settings
     this.i18next = i18next
@@ -21,6 +24,25 @@ class StatusMessages {
     }
 
     if (this.isPaused) {
+      if (this.pauseDeadlineEpoch !== null) {
+        const language = this.settings.get('language') || 'en'
+        const deadline = DateTime.fromMillis(this.pauseDeadlineEpoch).setLocale(language)
+        const now = DateTime.now().setLocale(language)
+        const deadlineTime = deadline.hasSame(now, 'day')
+          ? deadline.toLocaleString(DateTime.TIME_SIMPLE)
+          : deadline.toLocaleString(DateTime.DATETIME_SHORT)
+        const deadlineKey = this.pausePolicy?.strategy === 'sunrise'
+          ? 'statusMessages.pausedUntilSunrise'
+          : 'statusMessages.pausedUntil'
+        message += this.i18next.t(deadlineKey, { time: deadlineTime })
+        if (this.timeLeft) {
+          message += '\n' + this.i18next.t('statusMessages.paused') + ' - ' +
+            this.i18next.t('statusMessages.resuming') + ' ' +
+            formatTimeIn(this.timeLeft, this.settings.get('language'), this.i18next, this.humanizeDuration)
+        }
+        return message
+      }
+
       if (this.timeLeft) {
         message += this.i18next.t('statusMessages.paused') + ' - ' +
           this.i18next.t('statusMessages.resuming') + ' ' +

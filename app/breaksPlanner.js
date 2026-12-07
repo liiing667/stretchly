@@ -14,6 +14,11 @@ class BreaksPlanner extends EventEmitter {
     this.scheduler = null
     this.isPaused = false
     this.pollersSuspended = false
+    this.pauseGeneration = 0
+    this.pauseId = null
+    this.pauseDeadlineEpoch = null
+    this.pausePolicy = null
+    this.pauseConsumed = false
     this.naturalBreaksManager = new NaturalBreaksManager(settings)
     this.dndManager = new DndManager(settings)
     this.appExclusionsManager = new AppExclusionsManager(settings)
@@ -208,18 +213,25 @@ class BreaksPlanner extends EventEmitter {
   }
 
   clear () {
-    this.scheduler.cancel()
+    this.scheduler?.cancel()
     this.breakNumber = 0
     this.postponesNumber = 0
   }
 
-  pause (milliseconds) {
+  pause (milliseconds, options = {}) {
     this.clear()
     this.isPaused = true
     this.pollersSuspended = true
     this.naturalBreaksManager.stop()
     this.dndManager.stop()
     this.appExclusionsManager.stop()
+    this.pauseGeneration += 1
+    this.pauseId = options.pauseId ?? null
+    this.pauseDeadlineEpoch = Number.isFinite(options.deadlineEpoch)
+      ? options.deadlineEpoch
+      : null
+    this.pausePolicy = options.pausePolicy ?? options.policy ?? null
+    this.pauseConsumed = false
     if (milliseconds !== 1) {
       this.scheduler = new Scheduler(() => this.emit('resumeBreaks'), milliseconds, 'resumeBreaks')
       this.scheduler.plan()
@@ -227,8 +239,12 @@ class BreaksPlanner extends EventEmitter {
   }
 
   resume () {
-    this.scheduler.cancel()
+    this.scheduler?.cancel()
     this.isPaused = false
+    this.pauseConsumed = true
+    this.pauseId = null
+    this.pauseDeadlineEpoch = null
+    this.pausePolicy = null
     this.appExclusionsManager.reset()
     this.nextBreak()
     if (this.pollersSuspended) {

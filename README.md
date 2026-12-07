@@ -283,9 +283,11 @@ Stretchly sanitizes all HTML to keep break windows secure by removing any unsupp
 In the preferences file, change `longBreakNotificationInterval: 30000,` to whatever value you want. 30000 is 30 seconds. Same goes for Mini breaks.
 
 ### Editing sunrise time to pause breaks until morning
-In the preferences file you can set the `morningHour` setting to pause until that hour today or the next day
-Otherwise, you can set `morningHour: "sunrise"` and set `posLatitude`, `posLongitude` in
-preferences to pause until the actual sunrise in your area.
+In the preferences file you can set the `morningHour` setting to an integer local hour (the Advanced Preferences slider offers 3–10) to pause until the next occurrence of that wall-clock hour. If the selected hour has already passed, Stretchly uses the next day.
+
+Otherwise, set `morningHour: "sunrise"` and set `posLatitude`, `posLongitude` in
+preferences to pause until the next actual sunrise at that location. The deadline is resolved in the user's timezone using the full sunrise time, so a sunrise that falls in the same hour but has not happened yet is used for today rather than being pushed to tomorrow. The absolute deadline is saved with the pause and rechecked after sleep, DST transitions, timezone or system clock changes; the tray status and debug details show the resolved deadline. An active timed or morning pause is also restored when Stretchly is restarted.
+
 E.g. if you live in Boston you would set:
 `morningHour: "sunrise",`
 `posLatitude: 42.3,`

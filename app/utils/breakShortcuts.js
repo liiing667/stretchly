@@ -58,8 +58,16 @@ function onShortcut ({ name, duration, settings, log, breakPlanner, functions })
       break
     default: {
       log.info(`Stretchly: pausing breaks by shortcut (${name})`)
-      const interval = duration ?? calculateInterval(name, settings)
-      functions.pauseBreaks(interval)
+      if (name === 'pauseBreaksUntilMorningShortcut') {
+        const morningDeadline = new UntilMorning(settings).resolve()
+        functions.pauseBreaks(morningDeadline.durationMs, {
+          source: 'shortcut',
+          morningDeadline
+        })
+      } else {
+        const interval = duration ?? calculateInterval(name, settings)
+        functions.pauseBreaks(interval)
+      }
       break
     }
   }
