@@ -279,6 +279,44 @@ Supported image formats: PNG, JPEG, WebP, GIF. Only images from the local `image
 
 Stretchly sanitizes all HTML to keep break windows secure by removing any unsupported tags or unsafe content.
 
+#### Portable idea packs
+
+An idea pack is a portable folder you can share and import without editing the preferences file. It contains an `idea-pack.json` manifest and an optional `images` folder with the resources referenced by its ideas:
+
+```
+my-idea-pack/
+├── idea-pack.json
+└── images/
+    ├── shoulder.png
+    └── neck.jpg
+```
+
+The manifest describes the pack and its ideas. Mini break ideas use a single string; Long break ideas use a `[title, text]` pair. Each idea can be toggled with `enabled`, and `type` selects `mini` (default) or `long`:
+
+```json
+{
+  "name": "Desk Stretches",
+  "version": "1.0.0",
+  "ideas": [
+    { "type": "mini", "data": "Roll your shoulders back." },
+    {
+      "type": "long",
+      "data": ["Neck care", "Try this gentle move <img src=\"neck.jpg\" width=\"200\">"],
+      "enabled": true
+    }
+  ]
+}
+```
+
+In Advanced Preferences → Idea packs, choose **Import idea pack...** and select the folder. Stretchly validates the manifest and every referenced resource (including image file signatures) before importing:
+
+- a pack with missing or broken resources is rejected and nothing already installed is changed; fix the folder locally and import it again,
+- imported packs stay disabled until you tick them, so you stay in control of which ideas are active,
+- re-importing a pack with the same name replaces it atomically and restores the previous copy if the replacement is invalid,
+- removing a pack is postponed while a break window is displayed.
+
+Image names follow the same rules as custom idea images: filename only, no paths or URLs, and one of PNG, JPEG, WebP or GIF. Random selection never repeats the idea shown immediately before it when a new shuffle round starts. "Start the last break again" replays the exact resources captured for that break, so replacing or removing the pack afterwards cannot break the replay.
+
 ### Editing break notification interval [![Advanced Preferences](https://img.shields.io/badge/Advanced_Preferences-✔-success)](#advanced-preferences)
 In the preferences file, change `longBreakNotificationInterval: 30000,` to whatever value you want. 30000 is 30 seconds. Same goes for Mini breaks.
 

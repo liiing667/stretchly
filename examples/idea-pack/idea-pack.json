@@ -1,0 +1,28 @@
+{
+  "name": "Example Desk Stretches",
+  "version": "1.0.0",
+  "ideas": [
+    {
+      "type": "mini",
+      "data": "Roll your shoulders back ten times."
+    },
+    {
+      "type": "mini",
+      "data": "Stretch your wrists with gentle circles."
+    },
+    {
+      "type": "long",
+      "data": [
+        "Neck care",
+        "Lower your chin toward your chest and hold for three slow breaths."
+      ]
+    },
+    {
+      "type": "long",
+      "data": [
+        "Stand up",
+        "Stand up, reach for the sky, then fold forward gently to release your back."
+      ]
+    }
+  ]
+}

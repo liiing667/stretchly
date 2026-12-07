@@ -22,6 +22,9 @@ import {
   shouldRelaunchWithX11, shouldSuggestX11OnWayland
 } from './utils/utils.js'
 import IdeasLoader from './utils/ideasLoader.js'
+import IdeaPacksManager from './utils/ideaPacksManager.js'
+import BreakContent from './utils/breakContent.js'
+import { resolveImageFromPaths } from './utils/imageResolver.js'
 import BreaksPlanner from './breaksPlanner.js'
 import AppIcon from './utils/appIcon.js'
 import { UntilMorning } from './utils/untilMorning.js'
@@ -74,6 +77,8 @@ nativeTheme.on('updated', function theThemeHasChanged () {
 
 let miniBreakIdeas
 let longBreakIdeas
+let ideaPacksManager
+let breakContent
 let backgroundImages
 let breakPlanner
 let appIcon = null
@@ -468,6 +473,8 @@ async function initialize (isAppStart = true) {
     })
   }
   backgroundImages = new BackgroundImages(settings.get('breakBackgroundImage'), settings.get('breakImageFolder'))
+  ideaPacksManager = new IdeaPacksManager(app.getPath('userData'))
+  breakContent = new BreakContent(app.getPath('userData'))
 
   if (!breakPlanner) {
     breakPlanner = new BreaksPlanner(settings)
@@ -779,6 +786,7 @@ function createAdvancedPreferencesWindow () {
     backgroundColor: 'EDEDED',
     webPreferences: {
       preload: join(__dirname, './advanced-preferences-preload.mjs'),
+      additionalPreloads: [join(__dirname, './idea-packs-preload.mjs')],
       sandbox: false
     }
   })
@@ -893,9 +901,11 @@ function startMiniBreak () {
   const modalPath = 'file://' + join(__dirname, '/miniBreak.html')
   miniBreakWins = []
 
+  const replay = nextIdea !== null
   const idea = nextIdea || (settings.get('ideas') ? miniBreakIdeas.randomElement : [''])
   nextIdea = null
-  lastBreak = { type: 'mini', idea }
+  const contentContextId = prepareBreakContent(idea, replay)
+  lastBreak = { type: 'mini', idea, contentContextId }
   const backgroundImage = backgroundImages.nextImage()
 
   if (!settings.get('silentNotifications')) {
@@ -927,7 +937,7 @@ function startMiniBreak () {
     }
     return [idea, startTime, breakDuration, strictMode,
       postponable, postponableDurationPercent,
-      calculateBackgroundColor(settings.get('miniBreakColor')), danger, settings.get('breakHealthMode'), backgroundImage]
+      calculateBackgroundColor(settings.get('miniBreakColor')), danger, settings.get('breakHealthMode'), backgroundImage, contentContextId]
   })
 
   const contentDisplayId = displayManager.getContentDisplayId()
@@ -1065,8 +1075,10 @@ function startLongBreak () {
 
   const defaultNextIdea = settings.get('ideas') ? longBreakIdeas.randomElement : ['', '']
   const idea = nextIdea ? (nextIdea.map((val, index) => val || defaultNextIdea[index])) : defaultNextIdea
+  const replay = nextIdea !== null
   nextIdea = null
-  lastBreak = { type: 'long', idea }
+  const contentContextId = prepareBreakContent(idea, replay)
+  lastBreak = { type: 'long', idea, contentContextId }
   const backgroundImage = backgroundImages.nextImage()
 
   if (!settings.get('silentNotifications')) {
@@ -1098,7 +1110,7 @@ function startLongBreak () {
     }
     return [idea, startTime, breakDuration, strictMode,
       postponable, postponableDurationPercent,
-      calculateBackgroundColor(settings.get('longBreakColor')), danger, settings.get('breakHealthMode'), backgroundImage]
+      calculateBackgroundColor(settings.get('longBreakColor')), danger, settings.get('breakHealthMode'), backgroundImage, contentContextId]
   })
 
   const contentDisplayId = displayManager.getContentDisplayId()
@@ -1221,6 +1233,9 @@ function startLongBreak () {
 function breakComplete (shouldPlaySound, windows, breakType) {
   if (settings.get('endBreakShortcut') && globalShortcut.isRegistered(settings.get('endBreakShortcut'))) {
     globalShortcut.unregister(settings.get('endBreakShortcut'))
+  }
+  if (lastBreak?.contentContextId) {
+    breakContent.releaseContext(lastBreak.contentContextId)
   }
   if (shouldPlaySound && !settings.get('silentNotifications')) {
     const audio = breakType === 'mini' ? 'miniBreakEndSound' : 'longBreakEndSound'
@@ -1413,8 +1428,43 @@ function loadIdeas () {
     log.info('Stretchly: loading default break ideas')
   }
 
+  const packIdeas = ideaPacksManager.loadIdeas(settings.get('ideaPacks'))
+  if (packIdeas.length > 0) {
+    miniBreakIdeasData = [
+      ...miniBreakIdeasData,
+      ...packIdeas.filter(idea => idea.type === 'mini')
+    ]
+    longBreakIdeasData = [
+      ...longBreakIdeasData,
+      ...packIdeas.filter(idea => idea.type === 'long')
+    ]
+    log.info(`Stretchly: loaded ${packIdeas.length} ideas from enabled idea packs`)
+  }
+
   longBreakIdeas = new IdeasLoader(longBreakIdeasData).ideas()
   miniBreakIdeas = new IdeasLoader(miniBreakIdeasData).ideas()
+}
+
+const legacyImagesPath = () => join(app.getPath('userData'), 'images')
+
+function imageSearchPaths () {
+  const packPaths = ideaPacksManager.list()
+    .filter(pack => settings.get('ideaPacks').includes(pack.id))
+    .map(pack => ideaPacksManager.imagesPathFor(pack))
+  return [...packPaths, legacyImagesPath()]
+}
+
+function resolveBreakImage (contextId, filename) {
+  const snapshot = breakContent.resolveImage(contextId, filename)
+  if (snapshot) return snapshot
+  return resolveImageFromPaths(imageSearchPaths(), filename)
+}
+
+function prepareBreakContent (idea, replay = false) {
+  const contextId = replay
+    ? (breakContent.reuseLastContext() || breakContent.createContext(idea, imageSearchPaths()))
+    : breakContent.createContext(idea, imageSearchPaths())
+  return contextId
 }
 
 function pauseBreaks (milliseconds) {
@@ -1873,6 +1923,67 @@ ipcMain.handle('get-version', (event) => {
 ipcMain.handle('resolve-local-image', (event, filename) => {
   const imagesPath = join(app.getPath('userData'), 'images')
   return resolveLocalImage(imagesPath, filename)
+})
+
+ipcMain.handle('resolve-break-image', (event, contextId, filename) => {
+  return resolveBreakImage(contextId, filename)
+})
+
+ipcMain.handle('idea-packs-list', () => {
+  const enabledIds = settings.get('ideaPacks')
+  return ideaPacksManager.list().map(pack => ({
+    ...pack,
+    enabled: enabledIds.includes(pack.id)
+  }))
+})
+
+ipcMain.handle('idea-packs-preview', (event, sourcePath) => {
+  return ideaPacksManager.preview(sourcePath)
+})
+
+ipcMain.handle('idea-packs-import', (event, sourcePath) => {
+  const result = ideaPacksManager.importPack(sourcePath)
+  if (result.ok) {
+    log.info(`Stretchly: imported idea pack "${result.pack.name}" (${result.pack.id})`)
+  } else {
+    log.warn(`Stretchly: idea pack import failed: ${result.errors.join('; ')}`)
+  }
+  return result
+})
+
+ipcMain.handle('idea-packs-set-enabled', (event, id, enabled) => {
+  const knownIds = ideaPacksManager.list().map(pack => pack.id)
+  const enabledIds = settings.get('ideaPacks').filter(existingId => knownIds.includes(existingId))
+  if (!knownIds.includes(id)) return enabledIds
+  const nextIds = enabled
+    ? [...new Set([...enabledIds, id])]
+    : enabledIds.filter(existingId => existingId !== id)
+  settings.set('ideaPacks', nextIds)
+  loadIdeas()
+  return nextIds
+})
+
+ipcMain.handle('idea-packs-remove', (event, id) => {
+  if (breakContent.hasActiveBreak()) {
+    log.warn('Stretchly: postponing idea pack removal while a break window is displayed')
+    return { ok: false, errors: ['cannotRemoveWhileBreakVisible'] }
+  }
+  const removed = ideaPacksManager.removePack(id)
+  if (removed) {
+    settings.set('ideaPacks', settings.get('ideaPacks').filter(existingId => existingId !== id))
+    breakContent.pruneSnapshots()
+    loadIdeas()
+    log.info(`Stretchly: removed idea pack ${id}`)
+  }
+  return { ok: removed, errors: removed ? [] : ['packNotFound'] }
+})
+
+ipcMain.handle('idea-packs-pick-folder', async () => {
+  const result = await dialog.showOpenDialog(advancedPreferencesWin || undefined, {
+    properties: ['openDirectory']
+  })
+  if (result.canceled || result.filePaths.length === 0) return null
+  return result.filePaths[0]
 })
 
 ipcMain.handle('resolve-local-audio', (event, filename) => {

@@ -14,4 +14,26 @@ describe('shuffled', function () {
       }
     }
   })
+
+  it('does not repeat the last element when starting a new round', function () {
+    const values = ['a', 'b', 'c']
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const shuffled = new Shuffled(values)
+      const sequence = []
+      for (let i = 0; i < 7; i++) {
+        sequence.push(shuffled.randomElement)
+      }
+      for (let i = 1; i < sequence.length; i++) {
+        sequence[i].should.not.equal(sequence[i - 1])
+      }
+      new Set(sequence.slice(0, 3)).size.should.equal(3)
+      new Set(sequence.slice(3, 6)).size.should.equal(3)
+    }
+  })
+
+  it('returns the single element when only one is available', function () {
+    const shuffled = new Shuffled(['only'])
+    shuffled.randomElement.should.equal('only')
+    shuffled.randomElement.should.equal('only')
+  })
 })

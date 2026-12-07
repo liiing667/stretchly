@@ -2,6 +2,41 @@ body > div > :last-child {
   margin-bottom: 56px;
 }
 
+.idea-pack-status {
+  border-radius: 4px;
+  max-width: 460px;
+  padding: 8px 12px;
+  white-space: pre-line;
+}
+
+.idea-pack-status.ok {
+  background: rgba(46, 125, 50, 0.15);
+}
+
+.idea-pack-status.error {
+  background: rgba(176, 0, 32, 0.15);
+}
+
+.idea-pack-entry {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.idea-pack-entry .idea-pack-errors {
+  color: #b00020;
+  flex-basis: 100%;
+  margin: 0;
+  white-space: pre-line;
+}
+
+.advanced-preferences > div:has(#importIdeaPack),
+.advanced-preferences > div:has(#ideaPackImportStatus),
+.advanced-preferences > div:has(#ideaPacksList) {
+  grid-column: 2/-2;
+}
+
 .advanced-preferences {
   display: grid;
   font-size: 13px;

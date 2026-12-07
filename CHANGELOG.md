@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 - `currentTimeInBreaksFormat` advanced preference to set the format of current time in breaks, e.g. to show date and weekday
 - `currentTimeInBreaksFontSize` advanced preference to change the clock's font size in breaks
 - CLI command and shortcut to start the last break again
+- portable idea packs (`idea-pack.json` plus an `images` folder) importable from Advanced Preferences, with real-resource validation, review before enabling, repair/re-import and removal
+- break image references are validated against file signatures and resolved per enabled idea pack, with the legacy user data `images` folder kept as a fallback
 
 ### Fixed
 - detect Do Not Disturb on macOS 27 and later using active Focus assertions, with Full Disk Access guidance when access is denied
@@ -26,6 +28,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 - fix snap startup crash
 - improve Linux desktop integration
 - time-to-break tray icon no longer requests a missing number icon when more than 99 minutes remain
+- image names pointing at directories are no longer treated as valid local break images
+- random break ideas no longer repeat the previous idea immediately when a new shuffle round starts
+- "Start the last break again" keeps showing the resources captured when that break was displayed, even after its idea pack is replaced or removed
+- removing an idea pack while a break window is displayed is postponed, so visible break content is never broken
 
 ### Changed
 - Advanced Preferences and Sync Preferences are available from the tray menu

@@ -6,7 +6,7 @@ import './platform.js'
 
 window.onload = async (event) => {
   const [idea, started, duration, strictMode, postpone,
-    postponePercent, backgroundColor, danger, breakHealthMode, backgroundImage] = await window.breaks.getBreakData()
+    postponePercent, backgroundColor, danger, breakHealthMode, backgroundImage, contentContextId] = await window.breaks.getBreakData()
 
   applyBreakBackground(backgroundImage)
 
@@ -48,7 +48,7 @@ window.onload = async (event) => {
 
   document.querySelectorAll('.mini-break-idea img').forEach(async img => {
     const src = img.getAttribute('src') || ''
-    const resolved = await window.electronApi.resolveLocalImage(src)
+    const resolved = await window.electronApi.resolveBreakImage(contentContextId, src)
     if (resolved) {
       img.src = resolved
     } else {

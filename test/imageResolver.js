@@ -1,4 +1,4 @@
-import { isAllowedImageFilename, resolveLocalImage } from '../app/utils/imageResolver'
+import { isAllowedImageFilename, isRealImage, resolveLocalImage, resolveImageFromPaths } from '../app/utils/imageResolver'
 import { beforeEach, afterEach } from 'vitest'
 import { should as chaiShould } from 'chai'
 import { join } from 'path'
@@ -9,6 +9,7 @@ const should = chaiShould()
 
 describe('imageResolver', function () {
   const testDir = join(__dirname, 'test-images')
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
 
   beforeEach(() => {
     if (!existsSync(testDir)) {
@@ -83,7 +84,7 @@ describe('imageResolver', function () {
     it('returns file URL for existing image', () => {
       const filename = 'test-image.png'
       const filepath = join(testDir, filename)
-      writeFileSync(filepath, 'test')
+      writeFileSync(filepath, pngBytes)
 
       const result = resolveLocalImage(testDir, filename)
       fileURLToPath(result).should.equal(filepath)
@@ -95,7 +96,7 @@ describe('imageResolver', function () {
         const filename = 'test-image.png'
         const filepath = join(imagesPath, filename)
         mkdirSync(imagesPath)
-        writeFileSync(filepath, 'custom image')
+        writeFileSync(filepath, pngBytes)
 
         const result = resolveLocalImage(imagesPath, filename)
         const url = new URL(result)
@@ -104,13 +105,66 @@ describe('imageResolver', function () {
         url.hash.should.equal('')
         url.search.should.equal('')
         fileURLToPath(url).should.equal(filepath)
-        readFileSync(url, 'utf8').should.equal('custom image')
+        readFileSync(url).equals(pngBytes).should.equal(true)
       })
     }
 
     it('returns null for non-existent image', () => {
       const result = resolveLocalImage(testDir, 'nonexistent.png')
       should.not.exist(result)
+    })
+
+    it('returns null when a directory has a compliant image name', () => {
+      const directoryPath = join(testDir, 'folder.png')
+      mkdirSync(directoryPath)
+      const result = resolveLocalImage(testDir, 'folder.png')
+      should.not.exist(result)
+    })
+
+    it('returns null for files without a real image signature', () => {
+      const filepath = join(testDir, 'fake.png')
+      writeFileSync(filepath, 'this is definitely not an image')
+      isRealImage(filepath, 'fake.png').should.equal(false)
+      should.not.exist(resolveLocalImage(testDir, 'fake.png'))
+    })
+
+    it('accepts files with matching image signatures', () => {
+      const signatures = {
+        'png.png': Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A]),
+        'jpg.jpg': Buffer.from([0xFF, 0xD8, 0xFF, 0xE0]),
+        'gif.gif': Buffer.from([0x47, 0x49, 0x46, 0x38, 0x39])
+      }
+      for (const [filename, buffer] of Object.entries(signatures)) {
+        const filepath = join(testDir, filename)
+        writeFileSync(filepath, buffer)
+        isRealImage(filepath, filename).should.equal(true)
+      }
+    })
+
+    it('accepts webp files with RIFF/WEBP signatures', () => {
+      const filename = 'image.webp'
+      const filepath = join(testDir, filename)
+      const buffer = Buffer.concat([
+        Buffer.from('RIFF'),
+        Buffer.alloc(4),
+        Buffer.from('WEBP'),
+        Buffer.alloc(8)
+      ])
+      writeFileSync(filepath, buffer)
+      isRealImage(filepath, filename).should.equal(true)
+    })
+
+    it('searches multiple image folders in order', () => {
+      const firstPath = join(testDir, 'first')
+      const secondPath = join(testDir, 'second')
+      mkdirSync(firstPath)
+      mkdirSync(secondPath)
+      const filepath = join(secondPath, 'only-here.png')
+      writeFileSync(filepath, Buffer.from([0x89, 0x50, 0x4E, 0x47]))
+      const result = resolveImageFromPaths([firstPath, secondPath], 'only-here.png')
+      should.exist(result)
+      fileURLToPath(result).should.equal(filepath)
+      should.not.exist(resolveImageFromPaths([firstPath], 'only-here.png'))
     })
 
     it('returns null for invalid filename', () => {
@@ -128,11 +182,17 @@ describe('imageResolver', function () {
     })
 
     it('handles different valid image formats', () => {
-      const formats = ['test.png', 'test.jpg', 'test.jpeg', 'test.webp', 'test.gif']
+      const formats = new Map([
+        ['test.png', Buffer.from([0x89, 0x50, 0x4E, 0x47])],
+        ['test.jpg', Buffer.from([0xFF, 0xD8, 0xFF])],
+        ['test.jpeg', Buffer.from([0xFF, 0xD8, 0xFF])],
+        ['test.webp', Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP')])],
+        ['test.gif', Buffer.from([0x47, 0x49, 0x46, 0x38])]
+      ])
 
-      formats.forEach(filename => {
+      formats.forEach((buffer, filename) => {
         const filepath = join(testDir, filename)
-        writeFileSync(filepath, 'test')
+        writeFileSync(filepath, buffer)
 
         const result = resolveLocalImage(testDir, filename)
         fileURLToPath(result).should.equal(filepath)
@@ -154,7 +214,7 @@ describe('imageResolver', function () {
     it('is case insensitive for extensions', () => {
       const filename = 'test-image.PNG'
       const filepath = join(testDir, filename)
-      writeFileSync(filepath, 'test')
+      writeFileSync(filepath, pngBytes)
 
       const result = resolveLocalImage(testDir, filename)
       fileURLToPath(result).should.equal(filepath)

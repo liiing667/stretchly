@@ -14,7 +14,7 @@ window.onload = async (event) => {
   window.settings.onRenderSettings(renderSettings)
 
   function renderSettings (settings, attachEvents = false) {
-    document.querySelectorAll('input[type="checkbox"]').forEach(checkbox => {
+    document.querySelectorAll('input[type="checkbox"]:not(.idea-pack-toggle)').forEach(checkbox => {
       const isNegative = checkbox.classList.contains('negative')
       checkbox.checked = isNegative ? !settings[checkbox.value] : settings[checkbox.value]
       if (attachEvents) {
@@ -73,4 +73,74 @@ window.onload = async (event) => {
     new HtmlTranslate(document).translate()
     setSameWidths()
   }
+
+  const importButton = document.querySelector('#importIdeaPack')
+  const importStatus = document.querySelector('#ideaPackImportStatus')
+  const packsList = document.querySelector('#ideaPacksList')
+
+  const showImportStatus = (message, ok) => {
+    importStatus.hidden = false
+    importStatus.textContent = message
+    importStatus.classList.toggle('ok', ok)
+    importStatus.classList.toggle('error', !ok)
+  }
+
+  const renderPacks = async () => {
+    const packs = await window.ideaPacks.list()
+    packsList.innerHTML = ''
+    for (const pack of packs) {
+      const entry = document.createElement('div')
+      entry.className = 'idea-pack-entry'
+
+      const checkbox = document.createElement('input')
+      checkbox.type = 'checkbox'
+      checkbox.className = 'idea-pack-toggle'
+      checkbox.id = `idea-pack-${pack.id}`
+      checkbox.checked = pack.enabled
+      checkbox.onchange = async () => {
+        await window.ideaPacks.setEnabled(pack.id, checkbox.checked)
+        await renderPacks()
+      }
+
+      const label = document.createElement('label')
+      label.htmlFor = checkbox.id
+      label.textContent = `${pack.name} (${pack.version})`
+
+      const removeButton = document.createElement('button')
+      removeButton.type = 'button'
+      removeButton.dataset.i18next = 'advancedPreferences.removeIdeaPack'
+      removeButton.onclick = async () => {
+        const result = await window.ideaPacks.remove(pack.id)
+        if (!result.ok) {
+          showImportStatus(await window.i18next.t('advancedPreferences.ideaPackRemoveBlocked'), false)
+        }
+        await renderPacks()
+      }
+
+      entry.append(checkbox, label, removeButton)
+      packsList.append(entry)
+    }
+    new HtmlTranslate(document).translate()
+  }
+
+  importButton.onclick = async () => {
+    const sourcePath = await window.ideaPacks.pickFolder()
+    if (!sourcePath) return
+    const preview = await window.ideaPacks.preview(sourcePath)
+    if (!preview.ok) {
+      const message = await window.i18next.t('advancedPreferences.ideaPackInvalid')
+      showImportStatus(`${message}\n${preview.errors.join('\n')}`, false)
+      return
+    }
+    const result = await window.ideaPacks.importPack(sourcePath)
+    if (!result.ok) {
+      showImportStatus(result.errors.join('\n'), false)
+      return
+    }
+    const message = await window.i18next.t('advancedPreferences.ideaPackImported', { name: result.pack.name })
+    showImportStatus(message, true)
+    await renderPacks()
+  }
+
+  await renderPacks()
 }

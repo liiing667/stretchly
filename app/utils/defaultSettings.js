@@ -60,6 +60,7 @@ export default {
   checkNewVersion: true,
   longBreakIdeas: defaultLongBreakIdeas,
   miniBreakIdeas: defaultMiniBreakIdeas,
+  ideaPacks: [],
   showBreaksAsRegularWindows: false,
   appExclusions: [],
   appExclusionsCheckInterval: 2000,

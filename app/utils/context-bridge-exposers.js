@@ -9,6 +9,7 @@ function exposeElectronApi () {
     openExternal: (path) => shell.openExternal(path),
     openPath: (path) => shell.openPath(path),
     resolveLocalImage: (filename) => ipcRenderer.invoke('resolve-local-image', filename),
+    resolveBreakImage: (contextId, filename) => ipcRenderer.invoke('resolve-break-image', contextId, filename),
     resolveLocalAudio: (filename) => ipcRenderer.invoke('resolve-local-audio', filename)
   })
 }
